@@ -163,6 +163,7 @@ import com.davidhayesbc.cocktails.core.model.TastingNote
 import com.davidhayesbc.cocktails.core.model.ShopSuggestion
 import com.davidhayesbc.cocktails.core.model.MemberProfile
 import com.davidhayesbc.cocktails.core.model.normalizeGtinForLookup
+import com.davidhayesbc.cocktails.core.model.titleCaseBottleMetadata
 import com.davidhayesbc.cocktails.core.model.RecipeCard
 import com.davidhayesbc.cocktails.core.model.RecipeVariantId
 import kotlinx.coroutines.Dispatchers
@@ -249,6 +250,7 @@ import com.davidhayesbc.cocktails.android.product.PendingBottleEvidenceStore
 import com.davidhayesbc.cocktails.android.product.SharedPreferencesPendingBottleEvidenceStorage
 import com.davidhayesbc.cocktails.android.product.BottleDraftField
 import com.davidhayesbc.cocktails.android.product.BottleDraftSuggestionFields
+import com.davidhayesbc.cocktails.android.product.refreshVerifiedCatalogueDraft
 import com.davidhayesbc.cocktails.android.product.mayRestoreBottleEvidence
 import com.davidhayesbc.cocktails.android.product.mergeBottleSuggestionFields
 import com.davidhayesbc.cocktails.android.product.preserveEditedBottleFields
@@ -2112,8 +2114,31 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
     }
 
     fun openBottleIntake(reviewQueue: Boolean = false) {
-        val session = repository.openBottleIntakeSession()
+        val opened = repository.openBottleIntakeSession()
             ?: repository.startBottleIntakeSession(selectedLocationId, InventoryLevel.FULL, System.currentTimeMillis())
+        var refreshed = false
+        for (draft in opened.drafts) {
+            val barcode = draft.barcode ?: continue
+            if (draft.productId != null ||
+                bottleEnrichmentQueue.status(draft.id)?.resultCode != "LOCAL_MATCH_REQUIRES_VERIFICATION"
+            ) continue
+            if (repository.localProductForBarcode(barcode)?.productId != null) continue
+            val match = repository.referenceProductForBarcode(barcode) ?: continue
+            val current = BottleDraftSuggestionFields(
+                draft.ingredientName, draft.productName.orEmpty(), draft.brand.orEmpty(),
+                draft.quantity.orEmpty(), draft.abvPercent.orEmpty(),
+            )
+            val updated = refreshVerifiedCatalogueDraft(
+                current, match, pendingBottleEvidenceStore.editedFields(draft.id),
+            )
+            if (updated != current && repository.updateBottleIntakeDraft(draft.copy(
+                    ingredientName = updated.ingredientName,
+                    productName = updated.productName.ifBlank { null },
+                    brand = updated.brand.ifBlank { null },
+                ))
+            ) refreshed = true
+        }
+        val session = if (refreshed) repository.openBottleIntakeSession() ?: opened else opened
         bottleIntakeSession = session
         selectedPage = Page.MY_BAR
         bottleIntakeRoute = when {
@@ -2353,13 +2378,17 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                     }
                     created != null
                 },
-                onRemove = { draft ->
+                onRemove = removeDraft@{ draft ->
+                    // Delete only the open intake draft, never the saved inventory or reference product.
+                    // Remove it first so stale work cannot recover or schedule it again.
+                    if (!repository.removeBottleIntakeDraft(draft.sessionId, draft.id)) return@removeDraft
                     cancelBottleSourceSearch(draft.id)
                     bottleEnrichmentQueue.removeDraft(draft.id)
+                    BottleLabelOcrScheduler.cancel(context, draft.id)
                     labelEvidenceStore.remove(draft.id)
                     pendingBottleEvidenceStore.remove(draft.id)
                     bottleWebSearchStates = bottleWebSearchStates - draft.id
-                    repository.removeBottleIntakeDraft(draft.sessionId, draft.id)
+                    refreshPendingBottleEnrichmentJobs()
                     if (pendingBottleLabelDraftId == draft.id) {
                         clearPendingBottleCapture()
                         setPendingBottleLabelDraftId(null)
@@ -3449,12 +3478,31 @@ private fun BottleIntakeFlowScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var error by remember(session.id) { mutableStateOf<String?>(null) }
+    var deleteDraftId by remember(session.id, route) { mutableStateOf<String?>(null) }
     LaunchedEffect(route) {
         error = null
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }
     val drafts = session.drafts
+    drafts.firstOrNull { it.id == deleteDraftId }?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { deleteDraftId = null },
+            title = { Text("Delete draft bottle?") },
+            text = { Text("Remove ${draft.ingredientName} and its draft label photo from Review? Bottles already in My Bar won't change.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteDraftId = null
+                        onRemove(draft)
+                        if (route == BottleIntakeRoute.REVIEW) onRouteChange(BottleIntakeRoute.QUEUE)
+                    },
+                    modifier = Modifier.testTag("confirm-delete-draft-${draft.id}"),
+                ) { Text("Delete draft", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteDraftId = null }) { Text("Keep draft") } },
+        )
+    }
     val jobs = drafts.mapNotNull { pendingEnrichmentJobs[it.id] }
     val ready = drafts.filter { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.READY_FOR_REVIEW }
     val needsHelp = drafts.filter { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.NEEDS_ATTENTION }
@@ -3693,7 +3741,7 @@ private fun BottleIntakeFlowScreen(
                                 onUpdateBarcode = onUpdateBarcode,
                                 onFieldEdited = onFieldEdited,
                                 onValidityChanged = { _, _ -> },
-                                onRemove = onRemove,
+                                onRemove = { deleteDraftId = it.id },
                                 webSearchEnabled = webSearchEnabled,
                                 webSearchState = webState,
                                 onOpenLookupReport = { onOpenLookupReport(draft.id) },
@@ -3788,7 +3836,7 @@ private fun BottleIntakeFlowScreen(
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    "Bottle ${draft.position + 1} · ${draft.productName ?: draft.ingredientName}",
+                                    "Bottle ${draft.position + 1} · ${draft.ingredientName}",
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3820,6 +3868,10 @@ private fun BottleIntakeFlowScreen(
                                         modifier = Modifier.testTag("capture-queue-label-${draft.id}"),
                                     ) { Text("Capture label") }
                                 }
+                                TextButton(
+                                    onClick = { deleteDraftId = draft.id },
+                                    modifier = Modifier.testTag("delete-queue-bottle-${draft.id}"),
+                                ) { Text("Delete draft", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -4175,11 +4227,14 @@ private fun BottleReviewCard(
             onValueChange = { value ->
                 name = value
                 onFieldEdited(draft.id, BottleDraftField.INGREDIENT_NAME)
+                onFieldEdited(draft.id, BottleDraftField.PRODUCT_NAME)
+                // This is the only name input in review. Keep the saved product identity in sync.
                 val saved = onUpdate(draft.copy(
                     ingredientName = value,
                     brand = brand.trim().ifEmpty { null },
-                    productName = productName.trim().ifEmpty { null },
+                    productName = value.trim().ifEmpty { null },
                 ))
+                if (saved) productName = value.trim()
                 nameValidationMessage = when {
                     !saved -> "This bottle name could not be saved. Try again."
                     value.isBlank() -> "Enter a bottle name before accepting this bottle."
@@ -4330,32 +4385,22 @@ private fun BottleReviewCard(
                 modifier = Modifier.fillMaxWidth().testTag("bottle-intake-draft-abv-${draft.position}"),
             )
 
+            OutlinedTextField(
+                value = brand,
+                onValueChange = { value ->
+                    brand = value
+                    onFieldEdited(draft.id, BottleDraftField.BRAND)
+                    onUpdate(draft.copy(brand = value.trim().ifEmpty { null }))
+                },
+                label = { Text("Brand · optional") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("bottle-intake-draft-brand-${draft.position}"),
+            )
+
             TextButton(onClick = { detailsExpanded = !detailsExpanded }, modifier = Modifier.testTag("review-more-details")) {
                 Text(if (detailsExpanded) "Fewer bottle details" else "More bottle details")
             }
             if (detailsExpanded) {
-                OutlinedTextField(
-                    value = brand,
-                    onValueChange = { value ->
-                        brand = value
-                        onFieldEdited(draft.id, BottleDraftField.BRAND)
-                        onUpdate(draft.copy(brand = value.trim().ifEmpty { null }))
-                    },
-                    label = { Text("Brand · optional") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("bottle-intake-draft-brand-${draft.position}"),
-                )
-                OutlinedTextField(
-                    value = productName,
-                    onValueChange = { value ->
-                        productName = value
-                        onFieldEdited(draft.id, BottleDraftField.PRODUCT_NAME)
-                        onUpdate(draft.copy(productName = value.trim().ifEmpty { null }))
-                    },
-                    label = { Text("Product · optional") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("bottle-intake-draft-product-${draft.position}"),
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box {
                         OutlinedButton(onClick = { homeMenu = true }) { Text(homes.firstOrNull { it.id == draft.locationId }?.name ?: "Home") }
@@ -4472,23 +4517,22 @@ private fun BottleReviewCard(
                                         onClick = {
                                             when (fact.field) {
                                                 BottleFactField.PRODUCT_NAME -> {
-                                                    val acceptedName = fact.value.trim()
-                                                    val ingredient = if (name == "Unidentified bottle") acceptedName else name
+                                                    val acceptedName = titleCaseBottleMetadata(fact.value)
                                                     if (acceptedName.isNotEmpty() && onUpdate(draft.copy(
-                                                            ingredientName = ingredient,
+                                                            ingredientName = acceptedName,
                                                             productName = acceptedName,
                                                             brand = brand.trim().ifEmpty { null },
                                                         ))) {
-                                                        name = ingredient
+                                                        name = acceptedName
                                                         productName = acceptedName
                                                         onFieldEdited(draft.id, BottleDraftField.PRODUCT_NAME)
-                                                        if (ingredient != draft.ingredientName) onFieldEdited(draft.id, BottleDraftField.INGREDIENT_NAME)
+                                                        onFieldEdited(draft.id, BottleDraftField.INGREDIENT_NAME)
                                                         nameValidationMessage = null
-                                                        onValidityChanged(draft.id, ingredient.isNotBlank())
+                                                        onValidityChanged(draft.id, true)
                                                     }
                                                 }
                                                 BottleFactField.BRAND -> {
-                                                    val acceptedBrand = fact.value.trim()
+                                                    val acceptedBrand = titleCaseBottleMetadata(fact.value)
                                                     if (acceptedBrand.isNotEmpty() && onUpdate(draft.copy(brand = acceptedBrand))) {
                                                         brand = acceptedBrand
                                                         onFieldEdited(draft.id, BottleDraftField.BRAND)
@@ -4838,7 +4882,7 @@ private fun BottleDraftCard(
                         fact.origin?.let { Text(it.sourceUrl, style = MaterialTheme.typography.bodySmall) }
                         when (fact.field) {
                             BottleFactField.PRODUCT_NAME -> if (!webSearchState.automatedScan) OutlinedButton(onClick = {
-                                val acceptedName = fact.value.trim()
+                                val acceptedName = titleCaseBottleMetadata(fact.value)
                                 val ingredient = if (name == "Unidentified bottle") acceptedName else name
                                 if (acceptedName.isNotEmpty() && onUpdate(draft.copy(ingredientName = ingredient, productName = acceptedName, brand = brand.trim().ifEmpty { null }))) {
                                     name = ingredient
@@ -4847,7 +4891,7 @@ private fun BottleDraftCard(
                                 }
                             }) { Text("Use product suggestion") }
                             BottleFactField.BRAND -> if (!webSearchState.automatedScan) OutlinedButton(onClick = {
-                                val acceptedBrand = fact.value.trim()
+                                val acceptedBrand = titleCaseBottleMetadata(fact.value)
                                 if (acceptedBrand.isNotEmpty() && onUpdate(draft.copy(ingredientName = name, productName = productName.trim().ifEmpty { null }, brand = acceptedBrand))) {
                                     brand = acceptedBrand
                                     onValidityChanged(draft.id, name.isNotBlank())

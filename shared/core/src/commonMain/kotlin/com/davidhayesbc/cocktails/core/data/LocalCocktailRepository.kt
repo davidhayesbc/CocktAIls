@@ -1012,8 +1012,10 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             val barcode = product.barcode ?: return@transactionWithResult false
             if (referenceProductForBarcode(barcode) != reviewed) return@transactionWithResult false
             val reference = reviewed.product
-            if (product.product_name.isBlank()) {
-                queries.updateProduct(product.ingredient_id, product.brand, reference.name, barcode, productId)
+            val productName = product.product_name.ifBlank { reference.displayName }
+            val brand = product.brand?.takeUnless(String::isBlank) ?: reviewed.suggestedBrand ?: product.brand
+            if (productName != product.product_name || brand != product.brand) {
+                queries.updateProduct(product.ingredient_id, brand, productName, barcode, productId)
             }
             val quantity = product.bottle_quantity?.takeUnless(String::isBlank) ?: reference.quantity ?: product.bottle_quantity
             val abv = product.abv_percent?.takeUnless(String::isBlank) ?: reference.abv?.let { "$it%" } ?: product.abv_percent
@@ -1046,10 +1048,10 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             LocalProductBarcodeMatch(
                 productId = null,
                 ingredientId = null,
-                ingredientName = row.name,
+                ingredientName = row.displayName,
                 category = if (row.category == "Spirits") "Spirit" else row.category,
-                brand = null,
-                productName = row.name,
+                brand = match.suggestedBrand,
+                productName = row.displayName,
                 barcode = barcode,
                 quantity = row.quantity,
                 abvPercent = row.abv?.let { "$it%" },
@@ -1390,11 +1392,14 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
         }
         val reference = draft.barcode?.let { ReferenceProductStore(database).lookup(it) }
         val referenceFacts = reference?.let { match ->
-            listOf("product_name" to draft.product_name, "quantity" to draft.bottle_quantity, "abv_percent" to draft.abv_percent)
-                .filter { (field, value) -> value != null && value == when (field) {
-                    "product_name" -> match.product.name
-                    "quantity" -> match.product.quantity
-                    else -> match.product.abv?.let { "$it%" }
+            listOf(
+                "product_name" to draft.product_name, "brand" to draft.brand,
+                "quantity" to draft.bottle_quantity, "abv_percent" to draft.abv_percent,
+            ).filter { (field, value) -> value != null && when (field) {
+                    "product_name" -> value == match.product.name || value == match.product.displayName
+                    "brand" -> value == match.suggestedBrand
+                    "quantity" -> value == match.product.quantity
+                    else -> value == match.product.abv?.let { "$it%" }
                 } }.map { (field, value) -> ProductFactSourceDraft(
                     match.source.providerLabel, "Versioned reference data", match.source.sourceDate,
                     match.source.sourceUrl, field, value!!,
