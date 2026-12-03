@@ -1117,7 +1117,7 @@ class OfflineRecipeSmokeTest {
         }
         // Open the card from its photo, away from independent row actions such as Delete.
         val photoTag = "queue-label-photo-frame-$draftId"
-        composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag(photoTag))
+        composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("queue-bottle-$draftId"))
         composeRule.onNodeWithTag(photoTag, useUnmergedTree = true).assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodes(hasTestTag("bottle-review-card-$draftId")).fetchSemanticsNodes().isNotEmpty()
