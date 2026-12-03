@@ -1,6 +1,7 @@
 package com.davidhayesbc.cocktails.core.data
 
 import com.davidhayesbc.cocktails.core.model.normalizeGtinForLookup
+import com.davidhayesbc.cocktails.core.model.titleCaseBottleMetadata
 import com.davidhayesbc.cocktails.core.interchange.photoSha256
 import com.davidhayesbc.cocktails.shared.db.CocktailsDatabase
 import kotlinx.serialization.json.*
@@ -15,6 +16,19 @@ data class ReferenceProduct(
     val csvAbv: String? = abv, val websiteAbv: String? = null, val websiteFetchedAt: String? = null,
     val referenceDescription: String? = null, val imageSha256: String? = null, val imageMediaType: String? = null,
 ) {
+    val displayName: String get() = titleCaseBottleMetadata(name)
+
+    /** The B.C. catalogue encodes a distinct brand before a spaced dash, not a separate field. */
+    internal fun brandFromCatalogueTitle(): String? {
+        val parts = referenceBrandSeparator.split(name, limit = 2)
+        val prefix = parts.first().trim()
+        val product = parts.getOrNull(1)?.trim().orEmpty()
+        if (product.isBlank() || prefix.isBlank() || !prefix.any(Char::isLetter) ||
+            listOf(category, subcategory, sourceClass).any { it.equals(prefix, ignoreCase = true) }
+        ) return null
+        return titleCaseBottleMetadata(prefix)
+    }
+
     val abvConflict: Boolean get() = csvAbv != null && websiteAbv != null && csvAbv.toDoubleOrNull() != websiteAbv.toDoubleOrNull()
     val abvReviewNote: String? get() = if (abvConflict) "ABV needs verification: CSV $csvAbv%; supplied website $websiteAbv% (fetched $websiteFetchedAt). Neither value was selected." else null
     val quantity: String? get() {
@@ -37,7 +51,12 @@ data class ReferenceProductPack(
     val providerLabel: String get() = if (sourceId == "bc-liquor-products") "BC Data Catalogue" else "User reference catalogue"
 }
 
-data class ReferenceProductMatch(val product: ReferenceProduct, val source: ReferenceProductPack)
+private val referenceBrandSeparator = Regex("""\s+[-–—]\s+""")
+
+data class ReferenceProductMatch(val product: ReferenceProduct, val source: ReferenceProductPack) {
+    val suggestedBrand: String? get() =
+        if (source.sourceId == "bc-liquor-products") product.brandFromCatalogueTitle() else null
+}
 
 /** Dataset-only recovery. Never apply this padding rule to scanner or web evidence. */
 fun recoverNumericCatalogueGtin(raw: String): String? {

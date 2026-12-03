@@ -14,6 +14,7 @@ internal fun referenceBottleEvidence(match: ReferenceProductMatch, barcode: Stri
     val identity = "UPC $barcode; SKU ${row.recordId}; ${row.name}"
     val facts = listOfNotNull(
         BottleFactEvidence(BottleFactField.PRODUCT_NAME, row.name, "$identity; ${source.attribution}"),
+        match.suggestedBrand?.let { BottleFactEvidence(BottleFactField.BRAND, it, "$identity; ${source.attribution}") },
         row.quantity?.let { BottleFactEvidence(BottleFactField.QUANTITY, it, "$identity; $it; ${source.attribution}") },
         row.abv?.let { BottleFactEvidence(BottleFactField.ABV_PERCENT, "$it%", "$identity; $it%; ${source.attribution}") },
     )

@@ -40,6 +40,7 @@ class ReferenceProductsTest {
             assertEquals(before.inventoryId, updated.inventoryId)
             assertEquals(productId, updated.productId)
             assertEquals("My bottle name", updated.productName)
+            assertEquals("Casamigos", updated.brand)
             assertEquals("750 mL", updated.bottleSize)
             assertEquals("38%", updated.abvPercent)
             assertEquals(barcode, updated.barcode)
@@ -142,7 +143,8 @@ class ReferenceProductsTest {
         val reopened = LocalCocktailRepository(CocktailsDatabase(driver))
         for (barcode in listOf("003105474011", "0003105474011", "00003105474011")) {
             val match = reopened.localProductForBarcode(barcode)!!
-            assertEquals("CASAMIGOS - ANEJO", match.productName)
+            assertEquals("Casamigos - Anejo", match.productName)
+            assertEquals("Casamigos", match.brand)
             assertEquals("750 mL", match.quantity)
             assertEquals("40%", match.abvPercent)
             assertNull(match.productId)
@@ -160,8 +162,10 @@ class ReferenceProductsTest {
             repo.installReferenceProducts(text)
 
             val match = assertNotNull(repo.localProductForBarcode("5011333150725"))
-            assertEquals("AUCHENTOSHAN - THREE WOOD", match.ingredientName)
+            assertEquals("Auchentoshan - Three Wood", match.ingredientName)
             assertEquals(match.ingredientName, match.productName)
+            assertEquals("Auchentoshan", match.brand)
+            assertEquals("AUCHENTOSHAN - THREE WOOD", repo.referenceProductForBarcode(match.barcode)?.product?.name)
             assertEquals("Single Malt Scotch Whisky", match.drinkCategory)
             assertEquals("Spirit", match.category)
         } finally {
@@ -215,7 +219,7 @@ class ReferenceProductsTest {
         val session = repo.startBottleIntakeSession(home, InventoryLevel.FULL, 20)
         val match = repo.localProductForBarcode("003105474011")!!
         val draft = repo.addBottleIntakeDraft(session.id, match.ingredientName, match.category, home, InventoryLevel.FULL, 30,
-            barcode = match.barcode, productName = match.productName, quantity = match.quantity, abvPercent = match.abvPercent)!!
+            barcode = match.barcode, brand = match.brand, productName = match.productName, quantity = match.quantity, abvPercent = match.abvPercent)!!
         repo.updateBottleIntakeDraft(draft.copy(quantity = null, quantityEdited = true))
         assertIs<BottleIntakeCommitResult.Confirmed>(repo.confirmBottleIntakeSession(session.id, 40))
         val exported = repo.exportHouseholdBundle(50)
@@ -235,6 +239,8 @@ class ReferenceProductsTest {
         assertNotNull(owned.productId)
         assertNull(owned.quantity)
         assertNull(owned.referenceSource)
+        assertEquals("Casamigos", owned.brand)
+        assertTrue(restored.productFactSources(owned.productId!!).any { it.fieldName == "brand" && it.fieldValue == "Casamigos" })
         assertTrue(restored.productFactSources(owned.productId!!).any { it.evidenceQuote.contains(pack.attribution) })
         assertFalse(restored.productFactSources(owned.productId!!).any { it.fieldName == "quantity" })
         assertEquals(8224L, restoredDb.referenceProductsQueries.countProducts().executeAsOne())

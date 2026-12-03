@@ -1,6 +1,7 @@
 package com.davidhayesbc.cocktails.android.product
 
 import com.davidhayesbc.cocktails.core.model.normalizeGtinForLookup
+import com.davidhayesbc.cocktails.core.model.titleCaseBottleMetadata
 import com.davidhayesbc.cocktails.core.model.BottleIntakeDraft
 import com.davidhayesbc.cocktails.core.model.ProductFactSourceDraft
 import kotlinx.coroutines.CancellationException
@@ -580,21 +581,25 @@ internal fun acceptedProductSourcesForBottle(
     return suggestions.facts.mapNotNull { fact ->
         // Label quotes are private local photo evidence, never attributed to a web URL/exported.
         if (fact.fromLabelPhoto) return@mapNotNull null
-        val valueWasAccepted = when (fact.field) {
-            BottleFactField.PRODUCT_NAME -> fact.value == draft.productName || fact.value == draft.ingredientName
-            BottleFactField.BRAND -> fact.value == draft.brand
-            BottleFactField.QUANTITY -> fact.value == draft.quantity
-            BottleFactField.ABV_PERCENT -> fact.value == draft.abvPercent
-            else -> false
+        val presentedValue = when (fact.field) {
+            BottleFactField.PRODUCT_NAME, BottleFactField.BRAND -> titleCaseBottleMetadata(fact.value)
+            else -> fact.value
         }
-        if (!valueWasAccepted) return@mapNotNull null
+        fun accepted(value: String?) = value?.takeIf { it == fact.value || it == presentedValue }
+        val acceptedValue = when (fact.field) {
+            BottleFactField.PRODUCT_NAME -> accepted(draft.productName) ?: accepted(draft.ingredientName)
+            BottleFactField.BRAND -> accepted(draft.brand)
+            BottleFactField.QUANTITY -> accepted(draft.quantity)
+            BottleFactField.ABV_PERCENT -> accepted(draft.abvPercent)
+            else -> null
+        } ?: return@mapNotNull null
         ProductFactSourceDraft(
             retrievalProvider = fact.origin?.retrievalProvider ?: suggestions.retrievalProvider,
             extractionProvider = fact.origin?.provider ?: suggestions.provider,
             extractionModel = fact.origin?.model ?: suggestions.model,
             sourceUrl = fact.origin?.sourceUrl ?: suggestions.sourceUrl,
             fieldName = fact.field.wireValue,
-            fieldValue = fact.value,
+            fieldValue = acceptedValue,
             evidenceQuote = fact.quote,
         )
     }
