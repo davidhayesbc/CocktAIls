@@ -637,16 +637,14 @@ class OfflineRecipeSmokeTest {
             composeRule.onNodeWithTag("bottle-intake-draft-name-0").assert(
                 editableTextIs("My chosen whisky"),
             )
-            composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("review-more-details"))
-            composeRule.onNodeWithTag("review-more-details").performClick()
-            composeRule.waitForIdle()
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("bottle-intake-draft-brand-0"))
             composeRule.onNodeWithTag("bottle-intake-draft-brand-0").assert(
                 editableTextIs("Example Brand"),
             )
-            composeRule.onNodeWithTag("bottle-intake-draft-product-0").assert(
-                editableTextIs("Three Wood"),
-            )
+            composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("review-more-details"))
+            composeRule.onNodeWithTag("review-more-details").performClick()
+            composeRule.onNodeWithTag("bottle-intake-draft-product-0").assertDoesNotExist()
+            assertEquals("My chosen whisky", repository.openBottleIntakeSession()!!.drafts.single().productName)
 
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("bottle-intake-draft-category-0"))
             composeRule.onNodeWithTag("bottle-intake-draft-category-0").performTextClearance()
@@ -677,7 +675,9 @@ class OfflineRecipeSmokeTest {
             val applyProductTag = "apply-manual-suggestion-product_name-${draft.id}"
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag(applyProductTag))
             composeRule.onNodeWithTag(applyProductTag).assertIsDisplayed().performClick()
-            assertEquals("Another suggested bottle", repository.openBottleIntakeSession()!!.drafts.single().productName)
+            val updated = repository.openBottleIntakeSession()!!.drafts.single()
+            assertEquals(updated.ingredientName, updated.productName)
+            assertTrue(updated.ingredientName.equals("Another suggested bottle", ignoreCase = true))
         } finally {
             setTestContent { }
             driver.close()
@@ -1222,7 +1222,13 @@ class OfflineRecipeSmokeTest {
                         onReviewBottle = { activeReviewId = it; route = BottleIntakeRoute.REVIEW },
                         onAcceptAndScanNext = { activeReviewId = null; route = BottleIntakeRoute.SCANNING; BottleIntakeCommitResult.Invalid("Test only") },
                         onAddManual = { _, _, _, _, _, _, _, _ -> false },
-                        onRemove = {}, onUpdate = { repository.updateBottleIntakeDraft(it) }, onFieldEdited = { _, _ -> },
+                        onRemove = { draft ->
+                            assertTrue(repository.removeBottleIntakeDraft(draft.sessionId, draft.id))
+                            assertTrue(queue.removeDraft(draft.id))
+                            activeSession = repository.openBottleIntakeSession()!!
+                            updateJobs()
+                        },
+                        onUpdate = { repository.updateBottleIntakeDraft(it) }, onFieldEdited = { _, _ -> },
                         onHomeChanged = {}, onLevelChanged = {},
                         onConfirm = { BottleIntakeCommitResult.Invalid("Test only") }, onCancel = {}, onDismiss = {},
                         onPauseQueue = { route = BottleIntakeRoute.PAUSE }, onResumeScanning = { route = BottleIntakeRoute.SCANNING },
@@ -1315,6 +1321,22 @@ class OfflineRecipeSmokeTest {
                 .performScrollToNode(hasTestTag("queue-bottle-${second.id}"))
             composeRule.onNodeWithTag("queue-label-photo-frame-${second.id}", useUnmergedTree = true).assertIsDisplayed()
             composeRule.onNodeWithTag("capture-queue-label-${second.id}", useUnmergedTree = true).assertIsDisplayed()
+            val deleteTag = "delete-queue-bottle-${second.id}"
+            val confirmDeleteTag = "confirm-delete-draft-${second.id}"
+            val secondAttempt = jobs.getValue(second.id).attemptToken!!
+            composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag(deleteTag))
+            composeRule.onNodeWithTag(deleteTag).performClick()
+            composeRule.onNodeWithText("Keep draft").performClick()
+            assertEquals(setOf(first.id, second.id), repository.openBottleIntakeSession()!!.drafts.map { it.id }.toSet())
+            composeRule.onNodeWithTag(deleteTag).performClick()
+            composeRule.onNodeWithTag(confirmDeleteTag).performClick()
+            composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Your bottle queue")
+            composeRule.onNodeWithTag("queue-bottle-${second.id}").assertDoesNotExist()
+            assertEquals(first.id, repository.openBottleIntakeSession()!!.drafts.single().id)
+            assertFalse(queue.completeIfRunning(second.id, secondAttempt, sequence++) {
+                error("A deleted draft's lookup must not persist anything")
+            })
+            assertEquals(null, queue.status(second.id))
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("Resume scanner"))
             composeRule.onNodeWithText("Resume scanner").performClick()
 
