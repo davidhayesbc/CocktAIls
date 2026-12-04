@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1632,13 +1634,13 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-servings").performTextInput("1")
         composeRule.onNodeWithText("Save").performClick()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText(title))
-        composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false))
+        composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false), useUnmergedTree = true)
             .assertIsDisplayed().assertTextEquals(title)
 
         composeRule.activityRule.scenario.recreate()
         composeRule.onNodeWithTag("navigation-recipes").performClick()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText(title))
-        composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false))
+        composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false), useUnmergedTree = true)
             .assertIsDisplayed().assertTextEquals(title)
     }
 
@@ -1667,19 +1669,19 @@ class OfflineRecipeSmokeTest {
             .performScrollToNode(hasText("Added 56 recipes; 0 already in your collection."))
         composeRule.onNodeWithText("Added 56 recipes; 0 already in your collection.").assertIsDisplayed()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Daiquiri"))
-        composeRule.onNodeWithText("Daiquiri").assertIsDisplayed()
+        composeRule.onNode(hasTestTag("recipe-family-title") and hasText("Daiquiri"), useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Search recipes or ingredients"))
         composeRule.onNodeWithText("Search recipes or ingredients").performTextInput("Whiskey Sour")
         // The search field also contains this text; scroll to the result title, not the query.
         val whiskeySourTitle = hasTestTag("recipe-family-title") and hasText("Whiskey Sour", substring = false)
-        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(whiskeySourTitle)
-        composeRule.onNode(whiskeySourTitle).assertIsDisplayed().assertTextEquals("Whiskey Sour")
+        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasAnyDescendant(whiskeySourTitle) or whiskeySourTitle)
+        composeRule.onNode(whiskeySourTitle, useUnmergedTree = true).assertIsDisplayed().assertTextEquals("Whiskey Sour")
         composeRule.activityRule.scenario.recreate()
         composeRule.onNodeWithTag("navigation-recipes").performClick()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("recipe-search"))
         composeRule.onNodeWithTag("recipe-search").assert(editableTextIs("Whiskey Sour")).performTextClearance()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Daiquiri"))
-        composeRule.onNodeWithText("Daiquiri").assertIsDisplayed()
+        composeRule.onNode(hasTestTag("recipe-family-title") and hasText("Daiquiri"), useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Add 8 starter recipes").assertDoesNotExist()
         composeRule.onNodeWithText("Add 48 Amber recipes").assertDoesNotExist()
     }
