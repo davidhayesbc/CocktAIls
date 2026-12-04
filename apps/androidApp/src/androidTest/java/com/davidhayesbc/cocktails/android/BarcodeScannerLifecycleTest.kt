@@ -9,7 +9,9 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasText
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -100,20 +103,21 @@ class BarcodeScannerLifecycleTest {
             composeRule.onNodeWithTag("intake-exit").performClick()
             val exitingActivity = composeRule.activity
             composeRule.onNodeWithTag("navigation-more").performClick()
-            composeRule.onNodeWithTag("app-exit").assertIsDisplayed().performClick()
-            // finish() completes through Android lifecycle callbacks, beyond UI queue idle.
-            // Observe the real transition; never close/move the scenario to force it.
+            composeRule.onNodeWithTag("app-exit").assertIsDisplayed().assertIsEnabled()
+                .performSemanticsAction(SemanticsActions.OnClick) { click -> check(click()) { "Exit action was not handled" } }
+            // Invoke the visible button's actual accessibility action after scanner/window teardown.
+            // finish() still must drive the real lifecycle; never close or move the scenario to force it.
             val exitDeadline = SystemClock.uptimeMillis() + 10_000
             while (composeRule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.DESTROYED &&
                 SystemClock.uptimeMillis() < exitDeadline
             ) {
                 SystemClock.sleep(50)
             }
-            assertEquals(
-                "App Exit lifecycle timeout; isFinishing=${exitingActivity.isFinishing}; isDestroyed=${exitingActivity.isDestroyed}",
-                androidx.lifecycle.Lifecycle.State.DESTROYED,
-                composeRule.activityRule.scenario.state,
-            )
+            if (composeRule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.DESTROYED) {
+                failWithCameraUiDiagnostics("App Exit lifecycle timeout; " +
+                    "isFinishing=${exitingActivity.isFinishing}; isDestroyed=${exitingActivity.isDestroyed}; " +
+                    "state=${composeRule.activityRule.scenario.state}")
+            }
         } finally {
             removeIntakeTestDraft("CI Manual Barcode Gin", "036000291452")
         }
