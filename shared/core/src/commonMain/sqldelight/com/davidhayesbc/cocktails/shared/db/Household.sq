@@ -296,9 +296,7 @@ SELECT inventory_item.id AS inventory_id, inventory_item.product_id, ingredient.
        ingredient.canonical_name, ingredient.category, ingredient_product.product_name,
        ingredient_product.brand, ingredient_product.barcode, inventory_item.level, inventory_item.drink_category,
        ingredient_product.bottle_quantity, ingredient_product.abv_percent,
-       COALESCE(ingredient_product.photo_data,
-           (SELECT photo_data FROM ingredient_product WHERE ingredient_id = ingredient.id ORDER BY created_at LIMIT 1)
-       ) AS photo_data
+       ingredient_product.photo_data
 FROM inventory_item
 JOIN ingredient ON ingredient.id = inventory_item.ingredient_id
 LEFT JOIN ingredient_product ON ingredient_product.id = inventory_item.product_id
@@ -412,6 +410,9 @@ UPDATE recipe_variant SET revision_id = ? WHERE id = ?;
 insertRecipeIngredient:
 INSERT INTO recipe_ingredient(id, variant_id, ingredient_id, amount_value, amount_unit, preparation, optional, sort_order)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectIngredientNameById:
+SELECT canonical_name FROM ingredient WHERE id = ?;
 
 selectIngredientsByName:
 SELECT id FROM ingredient WHERE canonical_name = ? COLLATE NOCASE

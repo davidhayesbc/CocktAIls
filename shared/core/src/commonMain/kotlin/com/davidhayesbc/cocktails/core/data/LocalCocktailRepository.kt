@@ -1529,9 +1529,8 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             }
             writeRevision(ingredientId, "INGREDIENT", memberId, nowMillis, jsonObject("name" to jsonString(cleanedName), "category" to jsonString(cleanedCategory)))
             var linkedProductId: String? = matchingProduct?.id
-            if (originalBarcode != null || productPhotoJpeg != null) {
+            if (originalBarcode != null || productPhotoJpeg != null || cleanedBrand != null || !productName.isNullOrBlank()) {
                 val existingProduct = matchingProduct?.let { queries.selectProductById(it.id).executeAsOneOrNull() }
-                    ?: queries.selectProductForIngredient(ingredientId).executeAsOneOrNull()
                 val productId = existingProduct?.id ?: newUuidV7(nowMillis + 1)
                 val productBarcode = originalBarcode ?: existingProduct?.barcode
                 if (existingProduct == null) {
@@ -1583,6 +1582,37 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
                     )
                 }
             }
+        }
+    }
+
+    /** Update this exact product, never a different brand that shares the recipe ingredient. */
+    fun updateSavedBottlePhoto(inventoryId: String, photo: ByteArray, nowMillis: Long): Boolean {
+        if (photo.size > MAX_PRODUCT_PHOTO_BYTES || !isProductPhotoJpeg(photo)) return false
+        return database.transactionWithResult {
+            val bottle = queries.selectInventoryById(inventoryId).executeAsOneOrNull() ?: return@transactionWithResult false
+            val householdId = queries.selectFirstHousehold().executeAsOne().id
+            val memberId = preferredMemberId() ?: queries.selectFirstMember(householdId).executeAsOne().id
+            val productId = bottle.product_id ?: newUuidV7(nowMillis).also { id ->
+                val ingredient = queries.selectIngredientNameById(bottle.ingredient_id).executeAsOneOrNull() ?: return@transactionWithResult false
+                queries.insertProductIgnore(id, bottle.ingredient_id, null, ingredient, null, nowMillis)
+                val level = InventoryLevel.valueOf(bottle.level)
+                queries.updateInventoryById(id, level.name, nowMillis, memberId, inventoryId)
+                writeRevision(inventoryId, "INVENTORY_ITEM", memberId, nowMillis,
+                    inventoryPayload(bottle.location_id, bottle.ingredient_id, id, level, bottle.drink_category))
+            }
+            val sha = photoSha256(photo)
+            queries.updateProductPhoto("image/jpeg", photo, sha, productId)
+            val product = queries.selectProductById(productId).executeAsOne()
+            writeRevision(productId, "PRODUCT", memberId, nowMillis, jsonObject(
+                "id" to jsonString(productId),
+                "ingredientId" to jsonString(product.ingredient_id),
+                "brand" to nullableJsonString(product.brand),
+                "productName" to jsonString(product.product_name),
+                "barcode" to nullableJsonString(product.barcode),
+                "photoSha256" to jsonString(sha),
+                "createdAt" to product.created_at.toString(),
+            ))
+            true
         }
     }
 

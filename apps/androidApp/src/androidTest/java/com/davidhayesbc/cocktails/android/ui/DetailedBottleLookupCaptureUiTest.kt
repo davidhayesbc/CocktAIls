@@ -73,7 +73,7 @@ class DetailedBottleLookupCaptureUiTest {
     fun actualMoreRouteShowsPersistentDebugToggleInProductionTheme() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         DetailedBottleLookupDebugSessionStore(context.noBackupFilesDir).disableDebugMode()
-        composeRule.onNodeWithText("More").performClick()
+        composeRule.onNodeWithTag("navigation-more").performClick()
         composeRule.onNodeWithTag("detailed-debug-mode-settings").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("detailed-debug-mode-toggle").assertIsDisplayed()
         composeRule.onNodeWithTag("detailed-debug-mode-status").assertTextContains("OFF", substring = true)
@@ -97,7 +97,7 @@ class DetailedBottleLookupCaptureUiTest {
         store.disableDebugMode()
         assertTrue(store.deleteAll())
         assertEquals(DetailedCaptureArmResult.ARMED, store.enableDebugMode("instrumentation"))
-        composeRule.onNodeWithText("More").performClick()
+        composeRule.onNodeWithTag("navigation-more").performClick()
         composeRule.onNodeWithText("View or export diagnostics").performScrollTo().performClick()
         composeRule.onNodeWithTag("detailed-capture-inclusion-status").assertTextContains("Detailed captures included: none", substring = true)
 
