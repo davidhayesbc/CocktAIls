@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.davidhayesbc.cocktails.android.product.UserReferencePack
 import com.davidhayesbc.cocktails.core.data.ReferenceProduct
+import com.davidhayesbc.cocktails.core.data.ReferenceProductMatch
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -56,18 +57,47 @@ internal fun UserReferenceContent(product: ReferenceProduct?, hasUserPhoto: Bool
 }
 
 
-internal fun decodeReferenceBitmap(file: File): android.graphics.Bitmap? {
+internal data class CatalogueBottleImage(val bitmap: ImageBitmap, val match: ReferenceProductMatch)
+
+/** Installed catalogue images are display-only, not household photos or lookup inputs. */
+@Composable
+internal fun rememberCatalogueBottleImage(
+    barcode: String?,
+    hasUserPhoto: Boolean,
+    catalogueGeneration: Int,
+    maxSide: Int,
+    findReference: (String) -> ReferenceProductMatch?,
+): CatalogueBottleImage? {
+    val context = LocalContext.current
+    // Do not briefly show the previous bottle's image while a different barcode loads.
+    return key(barcode, hasUserPhoto, catalogueGeneration, maxSide) {
+        val image by produceState<CatalogueBottleImage?>(null) {
+            if (barcode != null && !hasUserPhoto) {
+                value = withContext(Dispatchers.IO) {
+                    val match = findReference(barcode) ?: return@withContext null
+                    val pack = UserReferencePack(context.cacheDir, File(context.filesDir, "reference-images"))
+                    val file = pack.image(match.product.imageSha256, match.product.imageMediaType) ?: return@withContext null
+                    coroutineContext.ensureActive()
+                    decodeReferenceBitmap(file, maxSide)?.asImageBitmap()?.let { CatalogueBottleImage(it, match) }
+                }
+            }
+        }
+        image
+    }
+}
+
+internal fun decodeReferenceBitmap(file: File, maxSide: Int = 1600): android.graphics.Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, bounds)
-    val sampleSize = referenceImageSampleSize(bounds.outWidth, bounds.outHeight) ?: return null
+    val sampleSize = referenceImageSampleSize(bounds.outWidth, bounds.outHeight, maxSide) ?: return null
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     return BitmapFactory.decodeFile(file.path, options)
 }
 
-internal fun referenceImageSampleSize(width: Int, height: Int): Int? {
+internal fun referenceImageSampleSize(width: Int, height: Int, maxSide: Int = 1600): Int? {
     if (width !in 1..4096 || height !in 1..4096) return null
     val longestSide = maxOf(width, height)
     var sampleSize = 1
-    while (longestSide > 1600 * sampleSize) sampleSize *= 2
+    while (longestSide > maxSide * sampleSize) sampleSize *= 2
     return sampleSize
 }

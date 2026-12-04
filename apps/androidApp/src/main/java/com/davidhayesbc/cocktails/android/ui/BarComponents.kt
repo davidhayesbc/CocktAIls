@@ -108,7 +108,12 @@ internal fun PantryEntry.bottleTitle() = productName?.trim()?.takeIf(String::isN
 
 /** Downsample only the list thumbnail. Details can inspect the retained label at full size. */
 @Composable
-internal fun BottleThumbnail(bytes: ByteArray?, modifier: Modifier = Modifier, description: String? = null) {
+internal fun BottleThumbnail(
+    bytes: ByteArray?,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    referenceBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+) {
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, bytes) {
         value = bytes?.let { data ->
             withContext(Dispatchers.Default) {
@@ -122,7 +127,7 @@ internal fun BottleThumbnail(bytes: ByteArray?, modifier: Modifier = Modifier, d
             }
         }
     }
-    val loaded = image
+    val loaded = if (bytes == null) referenceBitmap else image
     Surface(modifier = modifier, shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (loaded != null) Image(loaded, description, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)

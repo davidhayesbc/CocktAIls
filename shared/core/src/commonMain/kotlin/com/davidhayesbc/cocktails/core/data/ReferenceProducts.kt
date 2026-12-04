@@ -138,6 +138,23 @@ class ReferenceProductStore(private val database: CocktailsDatabase) {
         }
     }
 
+    /**
+     * Match images by the exact eligible barcode, never by a recipe ingredient or name.
+     * A metadata-only record does not hide an installed image; conflicting images do.
+     */
+    fun lookupImage(barcode: String): ReferenceProductMatch? {
+        val normalized = normalizeGtinForLookup(barcode)?.takeUnless { it.length == 8 } ?: return null
+        return queries.matches(normalized.padStart(14, '0')).executeAsList()
+            .mapNotNull { row ->
+                val product = ReferenceProductCodec.decodeRecord(Json.parseToJsonElement(row.record_json).jsonObject)
+                if (product.imageSha256 == null || product.imageMediaType == null) null
+                else ReferenceProductMatch(product, ReferenceProductCodec.decode(row.metadata_json))
+            }
+            .sortedBy { it.source.sourceId }
+            .distinctBy { it.product.imageSha256 to it.product.imageMediaType }
+            .singleOrNull()
+    }
+
     fun lookup(barcode: String): ReferenceProductMatch? {
         val normalized = normalizeGtinForLookup(barcode)?.takeUnless { it.length == 8 } ?: return null
         val rows = queries.matches(normalized.padStart(14, '0')).executeAsList()

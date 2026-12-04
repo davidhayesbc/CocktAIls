@@ -1001,6 +1001,8 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
 
     fun referenceProductForBarcode(barcode: String): ReferenceProductMatch? = ReferenceProductStore(database).lookup(barcode)
 
+    fun referenceImageForBarcode(barcode: String): ReferenceProductMatch? = ReferenceProductStore(database).lookupImage(barcode)
+
     /** Fill only missing fields after the user reviews a match. Recheck the current row inside the transaction. */
     fun applyReferenceToSavedBottle(inventoryId: String, reviewed: ReferenceProductMatch): Boolean =
         database.transactionWithResult {
