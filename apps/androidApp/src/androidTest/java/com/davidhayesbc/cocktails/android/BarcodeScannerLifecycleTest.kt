@@ -78,7 +78,7 @@ class BarcodeScannerLifecycleTest {
             saveTestScreenshot(InstrumentationRegistry.getInstrumentation(), "onboarding-barcode-scanner.png")
             // Queue access is available even when no results are ready.
             composeRule.onNodeWithTag("scanner-review-queue").performClick()
-            composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Your bottle queue")
+            composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review")
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("CI Manual Barcode Gin", substring = true))
             composeRule.onAllNodesWithText("CI Manual Barcode Gin", substring = true).assertCountEquals(1)
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("Resume scanner"))

@@ -89,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -101,6 +102,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -915,8 +917,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
     var productLookupRequestToken by remember { mutableStateOf(0L) }
     var selectedProductPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var productPhotoMessage by remember { mutableStateOf<String?>(null) }
-    var showAddRecipe by remember { mutableStateOf(false) }
-    var recipeToEdit by remember { mutableStateOf<RecipeDetail?>(null) }
+    var showAddRecipe by rememberSaveable { mutableStateOf(false) }
     var showAddLocation by remember { mutableStateOf(false) }
     var showAddMember by remember { mutableStateOf(false) }
     val recipeSaver = remember(repository) {
@@ -925,6 +926,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
             restore = { id -> repository.recipes().firstOrNull { it.id.value == id } },
         )
     }
+    var recipeToEdit by rememberSaveable(stateSaver = recipeSaver) { mutableStateOf<RecipeDetail?>(null) }
     var selectedRecipe by rememberSaveable(stateSaver = recipeSaver) { mutableStateOf<RecipeDetail?>(null) }
     var recipeReturnPage by rememberSaveable { mutableStateOf(Page.RECIPES) }
     var recipeReturnToShop by rememberSaveable { mutableStateOf(false) }
@@ -941,7 +943,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         showShop = recipeReturnToShop
         recipeReturnToShop = false
     }
-    var showAddNote by remember { mutableStateOf(false) }
+    var showAddNote by rememberSaveable { mutableStateOf(false) }
     var recipes by remember { mutableStateOf(repository.recipes()) }
     var starterCollectionBusy by remember { mutableStateOf(false) }
     var starterCollectionMessage by remember { mutableStateOf<String?>(null) }
@@ -2580,7 +2582,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
             }
         } else {
             when {
-            showShop -> ShopScreen(
+            showShop -> pageState.SaveableStateProvider("shop-${shopDestinationId.orEmpty()}") { ShopScreen(
                 modifier = Modifier.padding(contentPadding),
                 location = locations.firstOrNull { it.id == shopDestinationId },
                 pantry = shopPantry,
@@ -2588,8 +2590,8 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 recipes = recipes,
                 onOpenRecipe = { showRecipe(it, fromShop = true) },
                 onBack = { showShop = false; shopDestinationId = null },
-            )
-            selectedPage == Page.MAKE -> MakeScreen(
+            ) }
+            selectedPage == Page.MAKE -> pageState.SaveableStateProvider("make-$selectedLocationId") { MakeScreen(
                 modifier = Modifier.padding(contentPadding),
                 locations = locations,
                 selectedLocationId = selectedLocationId,
@@ -2602,7 +2604,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 onOpenShop = ::openShop,
                 recipes = recipes,
                 onBrowseRecipes = { selectedPage = Page.RECIPES },
-            )
+            ) }
             selectedPage == Page.MY_BAR && selectedBottle != null -> SavedBottleDetail(
                 modifier = Modifier.padding(contentPadding),
                 entry = selectedBottle,
@@ -2701,9 +2703,8 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 onSelectVersion = { selectedRecipe = it },
                 onAddNote = { showAddNote = true },
                 onMarkMade = {
-                    if (repository.markRecipeMade(selectedRecipe!!.id, selectedMemberId, selectedLocationId.ifEmpty { null }, System.currentTimeMillis())) {
-                        recentDrinks = repository.recentlyMade()
-                    }
+                    repository.markRecipeMade(selectedRecipe!!.id, selectedMemberId, selectedLocationId.ifEmpty { null }, System.currentTimeMillis())
+                        .also { made -> if (made) recentDrinks = repository.recentlyMade() }
                 },
                 onEdit = {
                     val current = selectedRecipe!!
@@ -2742,7 +2743,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                     repository.archiveRecipeVariant(selectedRecipe!!.id, System.currentTimeMillis())
                     recipes = repository.recipes()
                     recipeFamilies = repository.recipeFamilies()
-                    selectedRecipe = null
+                    closeRecipe()
                 },
             )
             else -> HouseholdScreen(
@@ -3566,19 +3567,27 @@ private fun BottleIntakeFlowScreen(
             dismissButton = { TextButton(onClick = { deleteDraftId = null }) { Text("Keep draft") } },
         )
     }
-    val jobs = drafts.mapNotNull { pendingEnrichmentJobs[it.id] }
+    var discardAll by rememberSaveable(session.id) { mutableStateOf(false) }
     val ready = drafts.filter { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.READY_FOR_REVIEW }
     val needsHelp = drafts.filter { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.NEEDS_ATTENTION }
     val runningCount = drafts.count { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.RUNNING }
     val pendingCount = drafts.count { pendingEnrichmentJobs[it.id]?.status in setOf(BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.CAPTURE_REQUIRED) }
     val reviewedCount = session.confirmedCount + drafts.count { pendingEnrichmentJobs[it.id]?.status == BottleEnrichmentStatus.REVIEWED }
+    if (discardAll) AlertDialog(
+        onDismissRequest = { discardAll = false },
+        title = { Text("Discard all unsaved bottles?") },
+        text = { Text("This removes ${drafts.size} drafts and their label photos. Bottles in My Bar stay unchanged.") },
+        confirmButton = { TextButton(onClick = { discardAll = false; onCancel() }) { Text("Discard drafts", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { discardAll = false }) { Text("Keep drafts") } },
+    )
     var cropEditorOpen by remember(session.id, pendingLabelDraftId) { mutableStateOf(false) }
-    var name by remember(session.id) { mutableStateOf("") }
-    var category by remember(session.id) { mutableStateOf("Spirit") }
-    var drinkCategory by remember(session.id) { mutableStateOf("") }
-    var barcode by remember(session.id) { mutableStateOf("") }
-    var brand by remember(session.id) { mutableStateOf("") }
-    var productName by remember(session.id) { mutableStateOf("") }
+    var name by rememberSaveable(session.id) { mutableStateOf("") }
+    var category by rememberSaveable(session.id) { mutableStateOf("Spirit") }
+    var drinkCategory by rememberSaveable(session.id) { mutableStateOf("") }
+    var barcode by rememberSaveable(session.id) { mutableStateOf("") }
+    var brand by rememberSaveable(session.id) { mutableStateOf("") }
+    var recipeIngredient by rememberSaveable(session.id) { mutableStateOf("") }
+    var showManualOptions by rememberSaveable(session.id) { mutableStateOf(false) }
     Column(
         modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -3607,8 +3616,8 @@ private fun BottleIntakeFlowScreen(
                             BottleIntakeRoute.SETUP -> "Build your shelf"
                             BottleIntakeRoute.CAPTURE_LABEL -> "Now capture the label"
                             BottleIntakeRoute.SCANNING -> "Scan the next bottle"
-                            BottleIntakeRoute.REVIEW -> "Review your bottle"
-                            BottleIntakeRoute.QUEUE -> "Your bottle queue"
+                            BottleIntakeRoute.REVIEW -> "Review bottle"
+                            BottleIntakeRoute.QUEUE -> "Review"
                             BottleIntakeRoute.PAUSE -> "Pause for now"
                             BottleIntakeRoute.MANUAL_ENTRY -> "Add a bottle manually"
                         }
@@ -3654,8 +3663,8 @@ private fun BottleIntakeFlowScreen(
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     Text(
-                        "Build your shelf",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp),
+                        "Add bottles",
+                        style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.testTag("intake-setup-title"),
                     )
                     Card(
@@ -3666,7 +3675,7 @@ private fun BottleIntakeFlowScreen(
                         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Capture now, confirm later", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Scan a bottle, take a label photo, and keep going. Review or edit each bottle before accepting it.",
+                                "Scan barcodes or enter bottles by hand. Label photos are optional.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -3683,17 +3692,12 @@ private fun BottleIntakeFlowScreen(
                                 Text("Background", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Text(
-                                "Enabled providers process the barcode while you capture labels. Nothing is sent unless its provider is enabled and configured.",
+                                "Only enabled lookup providers receive a lookup request. Label photos stay on this phone.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    Text(
-                        "Camera access is used to scan barcodes and capture labels you choose. Label photos stay on this phone and are not sent to lookup or AI providers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     permissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 Column(
@@ -3704,12 +3708,12 @@ private fun BottleIntakeFlowScreen(
                         onClick = onScan,
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("intake-allow-camera"),
-                    ) { Text("Allow camera & continue") }
+                    ) { Text("Scan a bottle") }
                     OutlinedButton(
                         onClick = { onRouteChange(BottleIntakeRoute.MANUAL_ENTRY) },
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("intake-manual-start"),
-                    ) { Text("Start with manual entry") }
+                    ) { Text("Enter manually") }
                 }
             }
 
@@ -3768,17 +3772,13 @@ private fun BottleIntakeFlowScreen(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("bottle-intake-scroll").padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Point the camera at one bottle barcode. Search starts as soon as it is captured; take its label photo next, then keep scanning.", style = MaterialTheme.typography.bodyLarge)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IntakeCountPill("${ready.size} ready")
-                    IntakeCountPill("$runningCount running")
-                    IntakeCountPill("$pendingCount pending")
-                }
+                Text("${ready.size} ready · $runningCount looking up · $pendingCount waiting", style = MaterialTheme.typography.bodyMedium)
+                Text("Scan a barcode, then take a label photo or skip it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (ready.isNotEmpty() || needsHelp.isNotEmpty()) {
                     Button(onClick = { onReviewBottle((ready.firstOrNull() ?: needsHelp.first()).id) }, modifier = Modifier.fillMaxWidth().testTag("review-ready-bottles")) { Text("Review ready") }
                 }
                 Button(onClick = onScan, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("batch-scan-bottles")) { Text(if (drafts.isEmpty()) "Scan a bottle" else "Scan next bottle") }
-                OutlinedButton(onClick = { onRouteChange(BottleIntakeRoute.QUEUE) }, modifier = Modifier.fillMaxWidth().testTag("open-bottle-queue")) { Text("Your bottle queue · ${drafts.size}") }
+                OutlinedButton(onClick = { onRouteChange(BottleIntakeRoute.QUEUE) }, modifier = Modifier.fillMaxWidth().testTag("open-bottle-queue")) { Text("Review · ${drafts.size}") }
                 OutlinedButton(onClick = { onRouteChange(BottleIntakeRoute.MANUAL_ENTRY) }, modifier = Modifier.fillMaxWidth().testTag("batch-manual-entry")) { Text("Add a bottle manually") }
                 permissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -3851,8 +3851,8 @@ private fun BottleIntakeFlowScreen(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("bottle-intake-scroll").padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("${reviewedCount} reviewed · ${drafts.size} draft bottles", style = MaterialTheme.typography.bodyLarge)
-                Text("Reprocess uses your saved barcode and current provider settings. Photos and your edits stay unchanged; review new suggestions before saving.", style = MaterialTheme.typography.bodySmall)
+                Text("${drafts.size} drafts · ${ready.size} ready · $runningCount looking up", style = MaterialTheme.typography.bodyMedium)
+                if (drafts.isEmpty()) Text("No bottles waiting for review.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 drafts.forEach { draft ->
                     val job = pendingEnrichmentJobs[draft.id]
                     val status = when (job?.status) {
@@ -3866,75 +3866,60 @@ private fun BottleIntakeFlowScreen(
                         BottleEnrichmentStatus.CANCELLED -> "Canceled"
                         null -> "Manual"
                     }
-                    val labelImage = remember(draft.id, draft.photoData) {
-                        draft.photoData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-                    }
+                    var menu by remember(draft.id) { mutableStateOf(false) }
+                    var showLookup by remember(draft.id) { mutableStateOf(false) }
+                    val lookupActive = job?.status in setOf(BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.RUNNING, BottleEnrichmentStatus.CAPTURE_REQUIRED)
+                    if (showLookup) AlertDialog(
+                        onDismissRequest = { showLookup = false },
+                        title = { Text("Lookup details") },
+                        text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Web · ${providerOutcomeLabel(job, web = true)}", modifier = Modifier.testTag("queue-web-outcome-${draft.id}"))
+                            Text("AI · ${providerOutcomeLabel(job, web = false)}", modifier = Modifier.testTag("queue-ai-outcome-${draft.id}"))
+                            Text("Reprocess uses the saved barcode and enabled providers; it keeps your photo and edits.", style = MaterialTheme.typography.bodySmall)
+                        } },
+                        confirmButton = { TextButton(onClick = { showLookup = false }) { Text("Close") } },
+                    )
                     Card(
                         onClick = { onReviewBottle(draft.id) },
                         modifier = Modifier.fillMaxWidth().testTag("queue-bottle-${draft.id}"),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                Modifier.width(58.dp).height(76.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .testTag("queue-label-photo-frame-${draft.id}"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (labelImage != null) {
-                                    Image(
-                                        bitmap = labelImage,
-                                        contentDescription = "Bottle ${draft.position + 1} label photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize().testTag("queue-label-photo-${draft.id}"),
-                                    )
-                                } else {
-                                    Text("No label\nphoto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            Box(Modifier.size(width = 46.dp, height = 60.dp).testTag("queue-label-photo-frame-${draft.id}")) {
+                                BottleThumbnail(draft.photoData,
+                                    Modifier.fillMaxSize().then(if (draft.photoData != null) Modifier.testTag("queue-label-photo-${draft.id}") else Modifier),
+                                    if (draft.photoData != null) "Bottle ${draft.position + 1} label photo" else null)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    "Bottle ${draft.position + 1} · ${draft.ingredientName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    "Web · ${providerOutcomeLabel(job, web = true)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.testTag("queue-web-outcome-${draft.id}"),
-                                )
-                                Text(
-                                    "AI · ${providerOutcomeLabel(job, web = false)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.testTag("queue-ai-outcome-${draft.id}"),
-                                )
-                                val lookupActive = job?.status in setOf(BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.RUNNING, BottleEnrichmentStatus.CAPTURE_REQUIRED)
-                                OutlinedButton(
-                                    onClick = { onReprocessDraft(draft) },
-                                    enabled = !lookupActive && normalizeGtinForLookup(draft.barcode.orEmpty()) != null,
-                                    modifier = Modifier.testTag("reprocess-queue-bottle-${draft.id}"),
-                                ) { Text(if (lookupActive) "Processing…" else "Reprocess") }
+                                Text(draft.productName?.takeIf(String::isNotBlank) ?: draft.ingredientName,
+                                    style = MaterialTheme.typography.titleMedium)
+                                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("queue-status-${draft.id}"))
                                 webSearchStates[draft.id]?.message?.takeIf {
                                     it.contains("could not be saved") || it.contains("could not be scheduled")
                                 }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                                if (normalizeGtinForLookup(draft.barcode.orEmpty()) == null) {
-                                    Text("Add a valid barcode in review to reprocess.", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Box {
+                                IconButton(onClick = { menu = true }, modifier = Modifier.testTag("queue-actions-${draft.id}")
+                                    .semantics { contentDescription = "Actions for ${draft.ingredientName}" }) { BarGlyph(BarIcon.MORE) }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Lookup details") }, onClick = { menu = false; showLookup = true },
+                                        modifier = Modifier.testTag("queue-lookup-details-${draft.id}"))
+                                    DropdownMenuItem(text = { Text(if (lookupActive) "Lookup in progress" else "Reprocess") },
+                                        onClick = { menu = false; onReprocessDraft(draft) },
+                                        enabled = !lookupActive && normalizeGtinForLookup(draft.barcode.orEmpty()) != null,
+                                        modifier = Modifier.testTag("reprocess-queue-bottle-${draft.id}"))
+                                    DropdownMenuItem(text = { Text(if (draft.photoData == null) "Capture label" else "Retake label") },
+                                        onClick = { menu = false; onCaptureBottleLabel(draft.id) },
+                                        modifier = Modifier.testTag("capture-queue-label-${draft.id}"))
+                                    DropdownMenuItem(text = { Text("Delete draft", color = MaterialTheme.colorScheme.error) },
+                                        onClick = { menu = false; deleteDraftId = draft.id },
+                                        modifier = Modifier.testTag("delete-queue-bottle-${draft.id}"))
                                 }
-                                if (labelImage == null) {
-                                    TextButton(
-                                        onClick = { onCaptureBottleLabel(draft.id) },
-                                        modifier = Modifier.testTag("capture-queue-label-${draft.id}"),
-                                    ) { Text("Capture label") }
-                                }
-                                TextButton(
-                                    onClick = { deleteDraftId = draft.id },
-                                    modifier = Modifier.testTag("delete-queue-bottle-${draft.id}"),
-                                ) { Text("Delete draft", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -3950,27 +3935,33 @@ private fun BottleIntakeFlowScreen(
             }
 
             BottleIntakeRoute.PAUSE -> Column(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("bottle-intake-scroll").padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("$reviewedCount reviewed · ${drafts.size} draft bottles", style = MaterialTheme.typography.titleLarge)
-                Text("Your drafts and label photos stay on this phone. Queued lookups are paused; already accepted My Bar bottles are unchanged.", style = MaterialTheme.typography.bodyLarge)
+                Text("Scanning is paused. Drafts stay on this phone, and enabled background lookups may finish. Bottles in My Bar are unchanged.", style = MaterialTheme.typography.bodyMedium)
                 Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("keep-bottle-drafts-exit")) { Text("Keep drafts & exit") }
                 OutlinedButton(onClick = onResumeScanning, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Resume") }
-                TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().testTag("discard-bottle-drafts")) { Text("Discard unsaved drafts") }
+                TextButton(onClick = { discardAll = true }, modifier = Modifier.fillMaxWidth().testTag("discard-bottle-drafts")) { Text("Discard unsaved drafts") }
             }
 
             BottleIntakeRoute.MANUAL_ENTRY -> Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("bottle-intake-scroll").padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(name, { name = it; error = null }, label = { Text("Bottle or ingredient name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("batch-manual-name"))
-                OutlinedTextField(category, { category = it }, label = { Text("Ingredient group") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it; error = null }, label = { Text("Bottle name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("batch-manual-name"))
+                OutlinedTextField(brand, { brand = it }, label = { Text("Brand · optional") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 DrinkCategoryField(drinkCategory, { drinkCategory = it }, modifier = Modifier.testTag("manual-drink-category"))
                 OutlinedTextField(barcode, { barcode = it; error = null }, label = { Text("Barcode · optional") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth().testTag("batch-manual-barcode"))
-                OutlinedTextField(brand, { brand = it }, label = { Text("Brand · optional") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(productName, { productName = it }, label = { Text("Product · optional") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(onClick = onCaptureLabel, modifier = Modifier.fillMaxWidth()) { Text(if (capturePhoto == null) "Capture label photo · optional" else "Retake label photo") }
+                TextButton(onClick = { showManualOptions = !showManualOptions }) {
+                    Text(if (showManualOptions) "Fewer details" else "More details")
+                }
+                if (showManualOptions) {
+                    OutlinedTextField(recipeIngredient, { recipeIngredient = it }, label = { Text("Use in recipes as · optional") },
+                        singleLine = true, supportingText = { Text("For example, London dry gin") }, modifier = Modifier.fillMaxWidth().testTag("batch-manual-match"))
+                    IngredientGroupField(category, { category = it })
+                }
+                OutlinedButton(onClick = onCaptureLabel, modifier = Modifier.fillMaxWidth()) { Text(if (capturePhoto == null) "Add label photo · optional" else "Retake label photo") }
                 capturePhoto?.let { bytes ->
                     val bitmap = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
                     if (bitmap != null) Image(bitmap, "Captured bottle label", Modifier.fillMaxWidth().heightIn(max = 220.dp))
@@ -3982,8 +3973,8 @@ private fun BottleIntakeFlowScreen(
                     when {
                         name.isBlank() -> error = "Enter a bottle name."
                         cleaned != null && normalizeGtinForLookup(cleaned) == null -> error = "That barcode is invalid. Correct it or clear it; your details are still here."
-                        !onAddManual(name, category, cleaned, brand.trim().ifEmpty { null }, productName.trim().ifEmpty { null }, session.defaultLevel, capturePhoto, drinkCategory) -> error = "This bottle could not be saved. Your fields and photo are still here."
-                        else -> { name = ""; barcode = ""; brand = ""; productName = ""; drinkCategory = ""; error = null; onRouteChange(BottleIntakeRoute.SCANNING) }
+                        !onAddManual(recipeIngredient.trim().ifBlank { name.trim() }, category, cleaned, brand.trim().ifEmpty { null }, name.trim(), session.defaultLevel, capturePhoto, drinkCategory) -> error = "This bottle could not be saved. Your fields and photo are still here."
+                        else -> { name = ""; barcode = ""; brand = ""; recipeIngredient = ""; drinkCategory = ""; error = null; onRouteChange(BottleIntakeRoute.SCANNING) }
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("batch-add-manual-bottle")) { Text("Add bottle to draft") }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("batch-manual-error")) }
@@ -4284,16 +4275,23 @@ private fun BottleReviewCard(
     if (inspectLabelPhoto && labelPhoto != null) {
         BottlePhotoPreview(labelPhoto, "${draft.ingredientName} label photo", onDismiss = { inspectLabelPhoto = false })
     }
+    val hasRecipeAlias = remember(draft.id, draft.barcode) {
+        !draft.productName.isNullOrBlank() && !draft.ingredientName.equals(draft.productName, ignoreCase = true)
+    }
     val nameField: @Composable () -> Unit = {
         OutlinedTextField(
-            value = name,
+            value = if (hasRecipeAlias) productName else productName.ifBlank { name },
             onValueChange = { value ->
-                name = value
-                onFieldEdited(draft.id, BottleDraftField.INGREDIENT_NAME)
+                val nextIngredient = if (hasRecipeAlias) name else value
+                productName = value
+                if (!hasRecipeAlias) {
+                    name = value
+                    onFieldEdited(draft.id, BottleDraftField.INGREDIENT_NAME)
+                }
                 onFieldEdited(draft.id, BottleDraftField.PRODUCT_NAME)
                 // This is the only name input in review. Keep the saved product identity in sync.
                 val saved = onUpdate(draft.copy(
-                    ingredientName = value,
+                    ingredientName = if (hasRecipeAlias && value.isBlank()) "" else nextIngredient,
                     brand = brand.trim().ifEmpty { null },
                     productName = value.trim().ifEmpty { null },
                 ))
@@ -4335,7 +4333,7 @@ private fun BottleReviewCard(
         webSearchState.page != null -> "Source: ${runCatching { Uri.parse(webSearchState.page.sourceUrl).host }.getOrNull() ?: "selected page"}"
         webSearchState.hits.isNotEmpty() -> "${webSearchState.hits.size} possible sources found"
         webSearchState.searching -> "Searching enabled providers"
-        else -> statusText
+        else -> null
     }
     // Manual lookups may offer explicit per-field application only when the extraction result
     // carries the same GTIN and a source passage that ties the product identity to that GTIN.
@@ -4355,9 +4353,8 @@ private fun BottleReviewCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             com.davidhayesbc.cocktails.android.ui.UserReferenceContent(webSearchState.referenceProduct, draft.photoData != null || webSearchState.ownedProductHasPhoto)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier.width(112.dp).height(144.dp)
+            Box(
+                    Modifier.fillMaxWidth().height(132.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .testTag("review-label-photo-frame-${draft.id}"),
@@ -4375,10 +4372,8 @@ private fun BottleReviewCard(
                         Text("Label photo\nnot captured", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    nameField()
-                }
-            }
+            nameField()
+            if (hasRecipeAlias) Text("Use in recipes as: $name", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             categoryField()
             nameValidationMessage?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("bottle-intake-draft-error-${draft.position}"))
@@ -4389,36 +4384,6 @@ private fun BottleReviewCard(
                 Text("Conflicting evidence: ${conflictingFields.joinToString { it.label }}. Existing entries were preserved; check the photo and source before accepting.",
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("bottle-evidence-conflict"))
-            }
-            if (draft.barcode != null || webSearchState.automatedScan) {
-                OutlinedTextField(
-                    value = barcode,
-                    onValueChange = { value -> barcode = value.filter(Char::isDigit); barcodeValidationMessage = null },
-                    label = { Text("Scanned UPC / EAN") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("bottle-correct-barcode-${draft.id}"),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = {
-                            when (validateBottleBarcodeCorrection(draft.barcode, barcode)) {
-                                BottleBarcodeCorrection.INVALID -> barcodeValidationMessage = "Enter a valid UPC / EAN. The current barcode and lookup stay unchanged."
-                                BottleBarcodeCorrection.UNCHANGED -> barcodeValidationMessage = "This is already the saved barcode."
-                                BottleBarcodeCorrection.CHANGED -> if (!onUpdateBarcode(draft.id, barcode)) {
-                                    barcodeValidationMessage = "The barcode could not be updated. Your draft remains unchanged."
-                                } else {
-                                    barcodeValidationMessage = "Barcode changed. Previous lookup evidence was cleared; retry only when you choose."
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("save-corrected-barcode-${draft.id}"),
-                    ) { Text("Update barcode") }
-                    Text("Correct a misread scan", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                barcodeValidationMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("barcode-correction-message-${draft.id}"))
-                }
             }
             Text(statusText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("bottle-queue-status-${draft.id}"))
 
@@ -4464,6 +4429,36 @@ private fun BottleReviewCard(
                 Text(if (detailsExpanded) "Fewer bottle details" else "More bottle details")
             }
             if (detailsExpanded) {
+                if (draft.barcode != null || webSearchState.automatedScan) {
+                    OutlinedTextField(
+                        value = barcode,
+                        onValueChange = { value -> barcode = value.filter(Char::isDigit); barcodeValidationMessage = null },
+                        label = { Text("Scanned UPC / EAN") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("bottle-correct-barcode-${draft.id}"),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = {
+                                when (validateBottleBarcodeCorrection(draft.barcode, barcode)) {
+                                    BottleBarcodeCorrection.INVALID -> barcodeValidationMessage = "Enter a valid UPC / EAN. The current barcode and lookup stay unchanged."
+                                    BottleBarcodeCorrection.UNCHANGED -> barcodeValidationMessage = "This is already the saved barcode."
+                                    BottleBarcodeCorrection.CHANGED -> if (!onUpdateBarcode(draft.id, barcode)) {
+                                        barcodeValidationMessage = "The barcode could not be updated. Your draft remains unchanged."
+                                    } else {
+                                        barcodeValidationMessage = "Barcode changed. Previous lookup evidence was cleared; retry only when you choose."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("save-corrected-barcode-${draft.id}"),
+                        ) { Text("Update barcode") }
+                        Text("Correct a misread scan", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    barcodeValidationMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("barcode-correction-message-${draft.id}"))
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box {
                         OutlinedButton(onClick = { homeMenu = true }) { Text(homes.firstOrNull { it.id == draft.locationId }?.name ?: "Home") }
@@ -4477,7 +4472,9 @@ private fun BottleReviewCard(
                             InventoryLevel.entries.forEach { level -> DropdownMenuItem(text = { Text(level.label) }, onClick = { onUpdate(draft.copy(level = level)); levelMenu = false }) }
                         }
                     }
-                    TextButton(onClick = { onRemove(draft) }, modifier = Modifier.testTag("remove-reviewed-bottle-${draft.id}")) { Text("Remove bottle") }
+                }
+                TextButton(onClick = { onRemove(draft) }, modifier = Modifier.testTag("remove-reviewed-bottle-${draft.id}")) {
+                    Text("Delete draft", color = MaterialTheme.colorScheme.error)
                 }
             }
 
@@ -4490,7 +4487,7 @@ private fun BottleReviewCard(
                     TextButton(onClick = { evidenceExpanded = !evidenceExpanded }, modifier = Modifier.fillMaxWidth().testTag("review-evidence-toggle")) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Web · AI · ${if (evidenceExpanded) "Hide evidence" else "View evidence"}", style = MaterialTheme.typography.titleSmall)
-                            Text(sourceSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                            sourceSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2) }
                         }
                     }
                     if (evidenceExpanded) {
@@ -5364,7 +5361,7 @@ private fun AddIngredientDialog(
                     enabled = onlineLookupEnabled && normalizeGtinForLookup(barcode) != null && !productLookupInProgress,
                     modifier = Modifier.fillMaxWidth().testTag("open-food-facts-lookup"),
                 ) { Text(if (productLookupInProgress) "Looking up…" else "Look up on Open Food Facts") }
-                if (!onlineLookupEnabled) Text("Turn on Open Food Facts lookup in More → Enrichment to allow optional online requests.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!onlineLookupEnabled) Text("Turn on Open Food Facts lookup in More → Catalogues and lookups to allow optional online requests.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 when (val result = productLookupResult) {
                     is OpenFoodFactsLookupResult.Found -> OpenFoodFactsSuggestionCard(result.suggestion, result.fromCache)
                     OpenFoodFactsLookupResult.InvalidBarcode -> Text("Enter a valid UPC or EAN barcode to look up.", color = MaterialTheme.colorScheme.error)
@@ -5516,10 +5513,10 @@ private fun RecipeBrowser(
     onOpenRecent: (com.davidhayesbc.cocktails.core.model.RecipeVariantId) -> Unit,
     onToggleFavorite: (CocktailFamilyId, Boolean) -> Unit,
 ) {
-    var search by remember { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
     var selectedStyle by remember { mutableStateOf<RecipeStyle?>(null) }
-    var availabilityFilter by remember { mutableStateOf(RecipeAvailabilityFilter.ANY) }
-    var favoritesOnly by remember { mutableStateOf(false) }
+    var availabilityFilter by rememberSaveable { mutableStateOf(RecipeAvailabilityFilter.ANY) }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     val availableIngredients = pantry.filter { it.level != InventoryLevel.OUT }.map { it.ingredientId }.toSet()
     fun missingCount(recipe: RecipeDetail) = countMissingRequiredIngredients(recipe.ingredients, availableIngredients)
     val matching = recipes.filter { recipe ->
@@ -5536,7 +5533,7 @@ private fun RecipeBrowser(
     ) {
         item(key = "recipe-browser-heading") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text("Recipes", style = MaterialTheme.typography.headlineMedium)
+                Box(Modifier.weight(1f)) { BarHeading("Recipes") }
                 TextButton(onClick = onAddRecipe) { Text("＋ Add recipe") }
             }
         }
@@ -5546,7 +5543,7 @@ private fun RecipeBrowser(
                 onValueChange = { search = it },
                 label = { Text("Search recipes or ingredients") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("recipe-search"),
             )
         }
         item(key = "recipe-browser-filters") {
@@ -5561,26 +5558,12 @@ private fun RecipeBrowser(
                 }
             }
         }
-        item(key = "offline-starter-collection") {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Offline starter collection", style = MaterialTheme.typography.titleLarge)
-                    Text("48 drinks with 56 recipe versions, including 7 source-designated mocktails. Add missing recipes from both starter sources in one step. Existing recipes, favourites and notes are preserved.")
-                    Text("Works offline. Original quantities and alternate recipes are retained.", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = onSourceNotices, modifier = Modifier.testTag("starter-source-notices")) { Text("Source notices") }
-                    Button(onClick = onInstallStarterCollection, enabled = !starterCollectionBusy, modifier = Modifier.testTag("install-starter-collection")) {
-                        Text(if (starterCollectionBusy) "Adding…" else "Add or update starter collection")
-                    }
-                    starterCollectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        }
         if (recipes.isEmpty()) {
             item(key = "empty-recipes") {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Your recipe book starts here", style = MaterialTheme.typography.titleLarge)
-                        Text("Add your own drinks or browse the offline starter collection above.")
+                        Text("Add your own drinks or try the offline starter collection below.")
                         Button(onClick = onAddRecipe) { Text("Add a recipe") }
                     }
                 }
@@ -5588,7 +5571,8 @@ private fun RecipeBrowser(
         } else if (matching.isEmpty()) {
             item(key = "no-matching-recipes") { Text("No recipes match these filters.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
-            if (recentDrinks.isNotEmpty()) {
+            if (search.isBlank() && selectedStyle == null && !favoritesOnly &&
+                availabilityFilter == RecipeAvailabilityFilter.ANY && recentDrinks.isNotEmpty()) {
                 item(key = "recently-made-heading") { Text("Recently made", style = MaterialTheme.typography.titleLarge) }
                 items(recentDrinks.take(5), key = { "recent-${it.eventId}" }) { recent ->
                     TextButton(onClick = { onOpenRecent(recent.recipeId) }) {
@@ -5599,9 +5583,15 @@ private fun RecipeBrowser(
             }
             families.forEach { (_, variants) ->
                 item(key = variants.first().familyId.value) {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    val best = variants.minBy(::missingCount)
+                    Card(onClick = { onSelectRecipe(best) }, modifier = Modifier.testTag("recipe-family-${best.familyId.value}"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(variants.first().title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("recipe-family-title"))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(variants.first().title, style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f).testTag("recipe-family-title"))
+                                BarGlyph(BarIcon.CHEVRON)
+                            }
                             TextButton(onClick = { onToggleFavorite(variants.first().familyId, variants.first().familyId !in favoriteFamilyIds) }) {
                                 Text(if (variants.first().familyId in favoriteFamilyIds) "★ Favorite" else "☆ Add favorite")
                             }
@@ -5611,14 +5601,24 @@ private fun RecipeBrowser(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            variants.forEach { variant ->
-                                TextButton(onClick = { onSelectRecipe(variant) }) {
-                                    Text(if (variants.size == 1) "Open recipe" else if (variants.any { v -> v.sources.any { it.recordId?.startsWith("uploaded-amber-book:") == true } })
-                                        "${variant.title} · ${if (variant.sourceKind == "HOUSEHOLD") "Your recipe" else variant.sources.firstOrNull()?.name.orEmpty()}" else variant.title)
-                                }
+                            TextButton(onClick = { onSelectRecipe(best) }) {
+                                Text(if (variants.size == 1) "Open recipe" else "Open recipe and versions")
                             }
                         }
                     }
+                }
+            }
+        }
+        item(key = "offline-starter-collection") {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Offline starter collection", style = MaterialTheme.typography.titleLarge)
+                    Text("56 offline versions, including mocktails. Keeps your recipes and notes.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onSourceNotices, modifier = Modifier.testTag("starter-source-notices")) { Text("Source notices") }
+                    Button(onClick = onInstallStarterCollection, enabled = !starterCollectionBusy, modifier = Modifier.testTag("install-starter-collection")) {
+                        Text(if (starterCollectionBusy) "Adding…" else "Add or update starter collection")
+                    }
+                    starterCollectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
@@ -5636,7 +5636,7 @@ private fun RecipeDetailScreen(
     onBack: () -> Unit,
     onSelectVersion: (RecipeDetail) -> Unit,
     onAddNote: () -> Unit,
-    onMarkMade: () -> Unit,
+    onMarkMade: () -> Boolean,
     onEdit: () -> Unit,
     onChangeSourceAssociation: (String, RecipeVariantId?) -> Boolean,
     onDuplicate: () -> Unit,
@@ -5648,27 +5648,50 @@ private fun RecipeDetailScreen(
     var sourceTargetId by remember(recipe.id) { mutableStateOf(recipe.id.value) }
     var sourceMenuExpanded by remember { mutableStateOf(false) }
     var sourceAssociationMessage by remember(recipe.id) { mutableStateOf<String?>(null) }
-    var targetServings by remember(recipe.id, recipe.servings, recipe.requiresUnscaledQuantities) { mutableStateOf(recipe.servings.coerceAtLeast(0.5)) }
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { TextButton(onClick = onBack) { Text("‹  Recipes") } }
-        item { Text(recipe.title, style = MaterialTheme.typography.headlineMedium) }
-        item { Text(recipe.style.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+    var targetServings by rememberSaveable(recipe.id.value, recipe.servings) { mutableStateOf(recipe.servings.coerceAtLeast(0.5)) }
+    var recipeActions by remember { mutableStateOf(false) }
+    var showSources by rememberSaveable(recipe.id.value) { mutableStateOf(false) }
+    var madeFeedback by remember(recipe.id) { mutableStateOf(false) }
+    val siblings = otherRecipes.filter { it.familyId == recipe.familyId && it.id != recipe.id }
+    LazyColumn(modifier.fillMaxSize().testTag("recipe-detail-scroll"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                TextButton(onClick = onToggleFavorite) { Text(if (isFavorite) "★ Favorite" else "☆ Favorite") }
-                TextButton(onClick = onEdit) { Text(if (recipe.sourceKind == "CATALOG") "Make editable copy" else "Edit") }
-                TextButton(onClick = onDuplicate) { Text("Duplicate") }
-                TextButton(onClick = onMarkMade) { Text("✓ Made it") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { BarHeading(recipe.title, onBack) }
+                Box {
+                    IconButton(onClick = { recipeActions = true },
+                        modifier = Modifier.testTag("recipe-actions").semantics { contentDescription = "Recipe actions" }) { BarGlyph(BarIcon.MORE) }
+                    DropdownMenu(expanded = recipeActions, onDismissRequest = { recipeActions = false }) {
+                        DropdownMenuItem(text = { Text(if (recipe.sourceKind == "CATALOG") "Make editable copy" else "Edit") },
+                            onClick = { recipeActions = false; onEdit() })
+                        DropdownMenuItem(text = { Text("Duplicate") }, onClick = { recipeActions = false; onDuplicate() })
+                        DropdownMenuItem(text = { Text("Archive this version") }, onClick = { recipeActions = false; confirmArchive = true })
+                    }
+                }
             }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(recipe.style.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                TextButton(onClick = onToggleFavorite) { Text(if (isFavorite) "★ Favorited" else "☆ Favorite") }
+            }
+        }
+        item {
+            Button(onClick = { madeFeedback = onMarkMade() }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (madeFeedback) "Made it again" else "Made it")
+            }
+            if (madeFeedback) Text("Added to Recently made.", style = MaterialTheme.typography.bodySmall)
         }
         item {
             if (recipe.requiresUnscaledQuantities) {
                 Text("Unscaled quantities · amounts are shown as entered", style = MaterialTheme.typography.bodySmall)
             } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Servings", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { targetServings = (targetServings - 0.5).coerceAtLeast(0.5) }) { Text("−") }
+                IconButton(onClick = { targetServings = (targetServings - 0.5).coerceAtLeast(0.5) },
+                    enabled = targetServings > 0.5, modifier = Modifier.semantics { contentDescription = "Fewer servings" }) { Text("−") }
                 Text(formatRecipeQuantity(targetServings), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { targetServings = (targetServings + 0.5).coerceAtMost(24.0) }) { Text("+") }
+                IconButton(onClick = { targetServings = (targetServings + 0.5).coerceAtMost(24.0) },
+                    enabled = targetServings < 24.0, modifier = Modifier.semantics { contentDescription = "More servings" }) { Text("+") }
             }
         }
         item { Text("INGREDIENTS", style = MaterialTheme.typography.labelLarge) }
@@ -5676,15 +5699,41 @@ private fun RecipeDetailScreen(
             val scaledAmount = if (recipe.requiresUnscaledQuantities) line.amount else scaleRecipeAmount(line.amount, recipe.servings, targetServings)
             val amountText = scaledAmount?.let(::formatRecipeQuantity)
             val parts = listOfNotNull(amountText, line.unit, line.name)
-            Text("• ${parts.joinToString(" ")}${if (line.optional) " (optional)" else ""}", style = MaterialTheme.typography.bodyLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(parts.joinToString(" ") + if (line.optional) " (optional)" else "", style = MaterialTheme.typography.bodyLarge)
+                line.preparation?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
         }
         if (recipe.instructions.isNotBlank()) {
             item { Text("METHOD", style = MaterialTheme.typography.labelLarge) }
             item { Text(recipe.instructions, style = MaterialTheme.typography.bodyLarge) }
         }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("Tasting notes", style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onAddNote) { Text("＋ Add note") }
+            }
+        }
+        if (notes.isEmpty()) item { Text("No notes yet. Add how it tasted for next time.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        else items(notes, key = { it.id }) { note ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${note.memberName}${note.rating?.let { " · $it/5" } ?: ""}", style = MaterialTheme.typography.titleSmall)
+                    if (note.note.isNotBlank()) Text(note.note)
+                }
+            }
+        }
+        if (siblings.isNotEmpty()) {
+            item { Text("Other versions", style = MaterialTheme.typography.titleLarge) }
+            items(siblings, key = { "version-${it.id.value}" }) { version ->
+                LinkedRecipeCard(version, version.sources.firstOrNull()?.name ?: "Your recipe") { onSelectVersion(version) }
+            }
+        }
         if (recipe.sources.isNotEmpty()) {
-            item { Text("SOURCES", style = MaterialTheme.typography.labelLarge) }
-            items(recipe.sources, key = { "source-${it.id}" }) { source ->
+            item { OutlinedButton(onClick = { showSources = !showSources }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showSources) "Hide sources" else "Sources and attribution")
+            } }
+            if (showSources) items(recipe.sources, key = { "source-${it.id}" }) { source ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(source.name + if (source.linked) " · linked" else " · unlinked", style = MaterialTheme.typography.titleSmall)
@@ -5715,24 +5764,6 @@ private fun RecipeDetailScreen(
                     }
                 }
             }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text("Tasting notes", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onAddNote) { Text("＋ Add note") }
-            }
-        }
-        if (notes.isEmpty()) item { Text("No notes yet. Add how it tasted for next time.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        else items(notes, key = { it.id }) { note ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${note.memberName}${note.rating?.let { " · $it/5" } ?: ""}", style = MaterialTheme.typography.titleSmall)
-                    if (note.note.isNotBlank()) Text(note.note)
-                }
-            }
-        }
-        item {
-            TextButton(onClick = { confirmArchive = true }) { Text("Archive this recipe version") }
         }
     }
     if (confirmArchive) {
@@ -5790,24 +5821,27 @@ private fun RecipeDetailScreen(
 
 private fun formatRecipeQuantity(value: Double): String = java.text.DecimalFormat("0.##").format(value)
 
-private fun parseRecipeIngredientDrafts(text: String): List<RecipeIngredientDraft>? {
-    val entries = text.lines().filter { it.isNotBlank() }
-    if (entries.isEmpty()) return null
-    return entries.map { raw ->
-        val parts = raw.split('|').map(String::trim)
-        if (parts.size !in 1..5 || parts.first().isBlank()) return null
-        if (parts.size == 1) RecipeIngredientDraft(parts.first())
-        else {
-            val amountText = parts.getOrNull(1).orEmpty()
-            val amount = if (amountText.isBlank()) null else amountText.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-            val unit = parts.getOrNull(2)?.takeIf(String::isNotBlank)
-            val preparation = parts.getOrNull(3)?.takeIf(String::isNotBlank)
-            val optionalText = parts.getOrNull(4)?.lowercase().orEmpty()
-            if (optionalText.isNotEmpty() && optionalText !in setOf("optional", "true", "yes")) return null
-            RecipeIngredientDraft(parts.first(), amount, unit, preparation, optionalText.isNotEmpty())
-        }
+private data class RecipeFormIngredient(
+    val name: String = "",
+    val amount: String = "",
+    val unit: String = "",
+    val preparation: String = "",
+    val optional: Boolean = false,
+) {
+    fun isBlank() = name.isBlank() && amount.isBlank() && unit.isBlank() && preparation.isBlank() && !optional
+    fun toDraft(): RecipeIngredientDraft? {
+        if (name.isBlank()) return null
+        val quantity = if (amount.isBlank()) null else
+            amount.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        return RecipeIngredientDraft(name.trim(), quantity, unit.trim().ifBlank { null }, preparation.trim().ifBlank { null }, optional)
     }
 }
+
+private val RecipeFormIngredientSaver = listSaver<List<RecipeFormIngredient>, String>(
+    save = { rows -> rows.flatMap { listOf(it.name, it.amount, it.unit, it.preparation, it.optional.toString()) } },
+    restore = { saved -> saved.chunked(5).filter { it.size == 5 }
+        .map { RecipeFormIngredient(it[0], it[1], it[2], it[3], it[4] == "true") } },
+)
 
 @Composable
 private fun OpenFoodFactsSuggestionCard(suggestion: OpenFoodFactsSuggestion, fromCache: Boolean) {
@@ -5849,19 +5883,20 @@ private fun AddRecipeDialog(
     initialRecipe: RecipeDetail? = null,
     onSave: (String, List<RecipeIngredientDraft>, String, Double, RecipeStyle, String?) -> Boolean,
 ) {
-    var title by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.title.orEmpty()) }
-    var ingredients by remember(initialRecipe?.id) {
-        mutableStateOf(initialRecipe?.ingredients.orEmpty().joinToString("\n") { line ->
-            if (line.amount == null && line.unit == null && line.preparation == null && !line.optional) line.name
-            else listOf(line.name, line.amount?.toString().orEmpty(), line.unit.orEmpty(), line.preparation.orEmpty(), if (line.optional) "optional" else "")
-                .joinToString(" | ").trimEnd { it == ' ' || it == '|' }
-        })
+    var title by rememberSaveable(initialRecipe?.id?.value) { mutableStateOf(initialRecipe?.title.orEmpty()) }
+    var ingredients by rememberSaveable(initialRecipe?.id?.value, stateSaver = RecipeFormIngredientSaver) {
+        mutableStateOf(initialRecipe?.ingredients.orEmpty().map { line ->
+            RecipeFormIngredient(line.name, line.amount?.toString().orEmpty(), line.unit.orEmpty(), line.preparation.orEmpty(), line.optional)
+        }.ifEmpty { listOf(RecipeFormIngredient()) })
     }
-    var instructions by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.instructions.orEmpty()) }
-    var servings by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.servings?.toString() ?: "1") }
-    var style by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.style ?: RecipeStyle.OTHER) }
+    var instructions by rememberSaveable(initialRecipe?.id?.value) { mutableStateOf(initialRecipe?.instructions.orEmpty()) }
+    var servings by rememberSaveable(initialRecipe?.id?.value) { mutableStateOf(initialRecipe?.servings?.toString() ?: "1") }
+    var style by rememberSaveable(initialRecipe?.id?.value) { mutableStateOf(initialRecipe?.style ?: RecipeStyle.OTHER) }
+    fun changeLine(index: Int, row: RecipeFormIngredient) {
+        ingredients = ingredients.toMutableList().also { it[index] = row }
+    }
     var styleMenu by remember { mutableStateOf(false) }
-    var familyId by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.familyId?.value) }
+    var familyId by rememberSaveable(initialRecipe?.id?.value) { mutableStateOf(initialRecipe?.familyId?.value) }
     var familyMenu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val dialogContentMaxHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.62f
@@ -5870,7 +5905,7 @@ private fun AddRecipeDialog(
         title = { Text(if (initialRecipe == null) "Add a recipe" else "Edit recipe") },
         text = {
             Column(
-                modifier = Modifier.heightIn(max = dialogContentMaxHeight).verticalScroll(rememberScrollState()),
+                modifier = Modifier.heightIn(max = dialogContentMaxHeight).verticalScroll(rememberScrollState()).testTag("recipe-editor-scroll"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(if (initialRecipe == null) "Recipe details" else "Update this household version", style = MaterialTheme.typography.titleMedium)
@@ -5879,12 +5914,37 @@ private fun AddRecipeDialog(
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     modifier = Modifier.fillMaxWidth().testTag("recipe-title"),
                 )
-                OutlinedTextField(
-                    ingredients, { ingredients = it; error = null },
-                    label = { Text("Ingredients") }, minLines = 3,
-                    supportingText = { Text("One per line: name | amount | unit | prep | optional. Example: Gin | 45 | ml") },
-                    modifier = Modifier.fillMaxWidth().testTag("recipe-ingredients"),
-                )
+                Text("Ingredients", style = MaterialTheme.typography.titleMedium)
+                ingredients.forEachIndexed { index, line ->
+                    var extra by rememberSaveable(index) { mutableStateOf(line.preparation.isNotBlank() || line.optional) }
+                    OutlinedTextField(line.name, { changeLine(index, line.copy(name = it)); error = null },
+                        label = { Text("Ingredient ${index + 1}") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("recipe-ingredient-name-$index"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(line.amount, { changeLine(index, line.copy(amount = it)); error = null },
+                            label = { Text("Amount") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("recipe-ingredient-amount-$index"))
+                        OutlinedTextField(line.unit, { changeLine(index, line.copy(unit = it)); error = null },
+                            label = { Text("Unit") }, singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("recipe-ingredient-unit-$index"))
+                    }
+                    TextButton(onClick = { extra = !extra }) { Text(if (extra) "Hide ingredient options" else "Preparation or optional") }
+                    if (extra) {
+                        OutlinedTextField(line.preparation, { changeLine(index, line.copy(preparation = it)) },
+                            label = { Text("Preparation") }, modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Optional ingredient", Modifier.weight(1f))
+                            Switch(checked = line.optional, onCheckedChange = { changeLine(index, line.copy(optional = it)) },
+                                modifier = Modifier.semantics { contentDescription = "Ingredient ${index + 1} optional" })
+                        }
+                    }
+                    if (ingredients.size > 1) TextButton(onClick = {
+                        ingredients = ingredients.filterIndexed { position, _ -> position != index }
+                        error = null
+                    }) { Text("Remove ingredient ${index + 1}") }
+                }
+                OutlinedButton(onClick = { ingredients = ingredients + RecipeFormIngredient() }, modifier = Modifier.fillMaxWidth()) { Text("Add ingredient") }
                 OutlinedTextField(
                     servings, { servings = it; error = null }, label = { Text("Original yield (servings)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -5921,13 +5981,14 @@ private fun AddRecipeDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val parsed = parseRecipeIngredientDrafts(ingredients)
+                    val entered = ingredients.filterNot(RecipeFormIngredient::isBlank)
+                    val parsed = entered.mapNotNull(RecipeFormIngredient::toDraft)
                     val parsedServings = servings.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-                    if (parsed == null) error = "Enter each ingredient as a name or name | amount | unit | prep | optional. Amounts must be positive numbers."
+                    if (parsed.isEmpty() || parsed.size != entered.size) error = "Enter a name for each ingredient. Amounts are optional and must be positive numbers."
                     else if (parsedServings == null) error = "Servings must be a positive number."
                     else if (!onSave(title, parsed, instructions, parsedServings, style, familyId)) error = "Check the recipe details and try again."
                 },
-                enabled = title.isNotBlank() && ingredients.lines().any { it.isNotBlank() },
+                enabled = title.isNotBlank() && ingredients.any { it.name.isNotBlank() },
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
@@ -5936,23 +5997,27 @@ private fun AddRecipeDialog(
 
 @Composable
 private fun AddNoteDialog(onDismiss: () -> Unit, onSave: (Int?, String) -> Unit) {
-    var note by remember { mutableStateOf("") }
-    var rating by remember { mutableStateOf<Int?>(null) }
+    var note by rememberSaveable { mutableStateOf("") }
+    var rating by rememberSaveable { mutableStateOf<Int?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("How was it?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Rating")
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(rating?.let { "Rating: $it out of 5" } ?: "Rating · optional")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     (1..5).forEach { value ->
-                        TextButton(onClick = { rating = value }) { Text(if (rating != null && value <= rating!!) "★" else "☆") }
+                        IconButton(onClick = { rating = value }, modifier = Modifier.semantics {
+                            contentDescription = "$value out of 5"
+                            selected = rating == value
+                        }) { Text(if (value <= (rating ?: 0)) "★" else "☆", style = MaterialTheme.typography.titleLarge) }
                     }
                 }
-                OutlinedTextField(note, { note = it }, label = { Text("Tasting note") }, minLines = 2)
+                if (rating != null) TextButton(onClick = { rating = null }) { Text("Clear rating") }
+                OutlinedTextField(note, { note = it }, label = { Text("Tasting note") }, minLines = 2, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { Button(onClick = { onSave(rating, note) }) { Text("Save note") } },
+        confirmButton = { Button(onClick = { onSave(rating, note) }, enabled = rating != null || note.isNotBlank()) { Text("Save note") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -6051,30 +6116,55 @@ private fun HouseholdScreen(
     onLocalAiEnabledChanged: (Boolean) -> Unit,
 ) {
     Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("household-scroll").padding(24.dp),
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("household-scroll").padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         BarHeading("More")
         TextButton(onClick = onExit, modifier = Modifier.testTag("app-exit")) { Text("Exit app") }
-        Text("App version", style = MaterialTheme.typography.titleLarge)
-        Text("${installedAppVersion.name} · version code ${installedAppVersion.code}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("app-version"))
-        Text(installedAppVersion.buildStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("app-build-status"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Shared at home", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        Text("Tasting notes are saved under the selected member. Backups contain recipes, pantry, member notes, and revision history.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = onManageMembers) {
+        SettingsSection("Homes and people")
+        OutlinedButton(onClick = onManageMembers, modifier = Modifier.fillMaxWidth()) {
             Text("Member · ${members.firstOrNull { it.id == selectedMemberId }?.name ?: "Choose a member"}  ▾")
         }
-        Text("Location", style = MaterialTheme.typography.titleLarge)
         OutlinedButton(onClick = onOpenLocationSettings, modifier = Modifier.fillMaxWidth()) {
             Text("Automatic home selection")
         }
-        Text("Enrichment", style = MaterialTheme.typography.titleLarge)
+        SettingsSection("Import and export")
+        Text("Export Bar", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Save confirmed bottles in the currently selected home as versioned JSON. Unfinished intake drafts, photos, and private notes are excluded.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = onExportBar,
+            enabled = !barExportPending,
+            modifier = Modifier.fillMaxWidth().testTag("export-bar"),
+        ) { Text(if (barExportPending) "Bar export in progress…" else "Export Bar") }
+        barExportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("bar-export-message")) }
+        Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export household backup") }
+        OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Import household backup") }
+        OutlinedButton(onClick = onImportRecipes, modifier = Modifier.fillMaxWidth()) { Text("Import recipes from CSV or JSON") }
+        Text("Import previews never change your data. Each phone can share a backup using Nearby Share, Drive, or another file app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (shareMessage != null) Text(shareMessage, style = MaterialTheme.typography.bodyMedium)
+        SettingsSection("Diagnostics")
+        OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) { Text("View or export diagnostics") }
+        Text("${installedAppVersion.name} · version code ${installedAppVersion.code}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("app-version"))
+        Text(installedAppVersion.buildStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("app-build-status"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DetailedCaptureDebugModeSettings(
+            status = detailedCaptureStatus,
+            message = detailedCaptureMessage,
+            enabled = detailedCaptureEnabled,
+            onEnable = onEnableDetailedCapture,
+            onDisable = onDisableDetailedCapture,
+        )
+        SettingsSection("Catalogues and lookups")
+        OutlinedButton(onClick = onImportReferences, modifier = Modifier.fillMaxWidth().testTag("import-reference-catalogue")) { Text("Import reference catalogue") }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("Open Food Facts barcode lookup", style = MaterialTheme.typography.titleSmall)
                 Text("When enabled, each scanned barcode is checked automatically. Sends only the code plus normal network metadata. Off by default.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(checked = openFoodFactsEnabled, onCheckedChange = onOpenFoodFactsEnabledChanged, modifier = Modifier.testTag("online-product-lookup-toggle"))
+            Switch(checked = openFoodFactsEnabled, onCheckedChange = onOpenFoodFactsEnabledChanged, modifier = Modifier.testTag("online-product-lookup-toggle").semantics { contentDescription = "Open Food Facts barcode lookup" })
         }
         Text("Web search · Firecrawl", style = MaterialTheme.typography.titleSmall)
         Text(
@@ -6095,12 +6185,12 @@ private fun HouseholdScreen(
                 checked = firecrawlSearchEnabled,
                 enabled = firecrawlKeySaved && !firecrawlKeyNeedsReplacement,
                 onCheckedChange = onFirecrawlEnabledChanged,
-                modifier = Modifier.testTag("firecrawl-search-toggle"),
+                modifier = Modifier.testTag("firecrawl-search-toggle").semantics { contentDescription = "Automatic Firecrawl search" },
             )
         }
         Text("A scanned lookup sends the barcode in its search query and may fetch up to three result URLs, along with normal network metadata. Manual searches send the entered bottle name and brand. No home, pantry list, member name, or photo is sent. Search results and page text stay temporary during review and are not added to shared backups.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Search credentials are sent only to the fixed Firecrawl HTTPS API. The app does not store or use a shared project key.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             OutlinedButton(onClick = onConfigureFirecrawl, modifier = Modifier.testTag("configure-firecrawl-key")) { Text(if (firecrawlKeySaved) "Replace Firecrawl key" else "Add Firecrawl key") }
             if (firecrawlKeySaved) TextButton(onClick = onRemoveFirecrawlKey, modifier = Modifier.testTag("remove-firecrawl-key")) { Text("Remove key") }
         }
@@ -6124,12 +6214,12 @@ private fun HouseholdScreen(
                 checked = ollamaCloudEnabled,
                 enabled = ollamaCloudKeySaved && !ollamaCloudKeyNeedsReplacement && isValidOllamaModelIdentifier(ollamaCloudModel),
                 onCheckedChange = onOllamaCloudEnabledChanged,
-                modifier = Modifier.testTag("ollama-cloud-extraction-toggle"),
+                modifier = Modifier.testTag("ollama-cloud-extraction-toggle").semantics { contentDescription = "Automatic Ollama Cloud extraction" },
             )
         }
-        Text("After a scanned barcode is found in the fetched page, Ollama Cloud receives up to 24,000 characters of that page after links, URLs and control characters are removed, plus your chosen model identifier and normal network metadata. Page text may still contain personal details. The app does not send home, pantry, member, photo, or recipe data. Model output must include exact source quotes; suggestions stay in the review and never change fields automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("After a scanned barcode is found in the fetched page, Ollama Cloud receives up to 24,000 characters of that page after links, URLs and control characters are removed, plus your chosen model identifier and normal network metadata. Page text may still contain personal details. The app does not send home, pantry, member, photo, or recipe data. Model output must include exact source quotes; suggestions can fill draft fields, but do not change bottles already in My Bar.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Ollama Cloud's chat API does not support constrained JSON output. The app asks for JSON, validates it and rejects unsupported claims; this is not a guarantee of complete or correct extraction.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             OutlinedButton(onClick = onConfigureOllamaCloud, modifier = Modifier.testTag("configure-ollama-cloud")) { Text(if (ollamaCloudKeySaved) "Replace key / model" else "Add key / model") }
             if (ollamaCloudKeySaved) TextButton(onClick = onRemoveOllamaCloudKey, modifier = Modifier.testTag("remove-ollama-cloud-key")) { Text("Remove key") }
         }
@@ -6146,13 +6236,13 @@ private fun HouseholdScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("Allow on-device model suggestions", style = MaterialTheme.typography.titleSmall)
-                Text(if (localModelInstalled) "Nothing runs until you choose the local extraction action on a selected source." else "Install the model first. Manual intake stays available without it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (localModelInstalled) "If enabled, uses verified source text for automated draft suggestions." else "Install the model first. Manual intake stays available without it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(
                 checked = localAiEnabled,
                 enabled = localModelInstalled,
                 onCheckedChange = onLocalAiEnabledChanged,
-                modifier = Modifier.testTag("local-ai-toggle"),
+                modifier = Modifier.testTag("local-ai-toggle").semantics { contentDescription = "On-device model suggestions" },
             )
         }
         if (localModelImporting) {
@@ -6167,33 +6257,14 @@ private fun HouseholdScreen(
             }
         }
         localModelMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        DetailedCaptureDebugModeSettings(
-            status = detailedCaptureStatus,
-            message = detailedCaptureMessage,
-            enabled = detailedCaptureEnabled,
-            onEnable = onEnableDetailedCapture,
-            onDisable = onDisableDetailedCapture,
-        )
-        Text("Manual sharing", style = MaterialTheme.typography.titleLarge)
-        Text("Export Bar", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Save confirmed bottles in the currently selected home as versioned JSON. Unfinished intake drafts, photos, and private notes are excluded.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedButton(
-            onClick = onExportBar,
-            enabled = !barExportPending,
-            modifier = Modifier.fillMaxWidth().testTag("export-bar"),
-        ) { Text(if (barExportPending) "Bar export in progress…" else "Export Bar") }
-        barExportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("bar-export-message")) }
-        Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export household backup") }
-        OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Import household backup") }
-        OutlinedButton(onClick = onImportReferences, modifier = Modifier.fillMaxWidth().testTag("import-reference-catalogue")) { Text("Import reference catalogue") }
-        OutlinedButton(onClick = onImportRecipes, modifier = Modifier.fillMaxWidth()) { Text("Import recipes from CSV or JSON") }
-        OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) { Text("View or export diagnostics") }
-        Text("Import previews never change your data. Each phone can share a backup using Nearby Share, Drive, or another file app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (shareMessage != null) Text(shareMessage, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun SettingsSection(title: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider()
+        BarHeading(title)
     }
 }
 

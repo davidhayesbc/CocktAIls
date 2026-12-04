@@ -70,6 +70,30 @@ class SavedBottlePhotoIsolationTest {
         }
     }
 
+    @Test
+    fun sameProductSharesItsLabelAcrossHomesButStockIsIndependent() {
+        withRepository { db, repo ->
+            val home = repo.locations().single().id
+            val cabin = assertNotNull(repo.addLocation("Test cabin", 20)).id
+            val barcode = "0012345678905"
+            assertTrue(repo.addIngredient("Gin", "Spirit", InventoryLevel.FULL, home, 25, barcode = barcode))
+            assertTrue(repo.addIngredient("Gin", "Spirit", InventoryLevel.LOW, cabin, 30, barcode = barcode))
+            val homeEntry = repo.pantry(home).single()
+            val cabinEntry = repo.pantry(cabin).single()
+            assertEquals(assertNotNull(homeEntry.productId), cabinEntry.productId)
+            val label = jpeg(0x658311)
+            assertTrue(repo.updateSavedBottlePhoto(cabinEntry.inventoryId, label, 35))
+
+            val reopened = LocalCocktailRepository(db)
+            val storedHome = reopened.pantry(home).single()
+            val storedCabin = reopened.pantry(cabin).single()
+            assertContentEquals(label, storedHome.photoData)
+            assertContentEquals(label, storedCabin.photoData)
+            assertEquals(InventoryLevel.FULL, storedHome.level)
+            assertEquals(InventoryLevel.LOW, storedCabin.level)
+        }
+    }
+
     private fun withRepository(block: (CocktailsDatabase, LocalCocktailRepository) -> Unit) {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
