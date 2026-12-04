@@ -24,7 +24,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
@@ -1673,7 +1672,13 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithText("Search recipes or ingredients").performTextInput("Whiskey Sour")
         // The search field also contains this text; scroll to the result title, not the query.
         val whiskeySourTitle = hasTestTag("recipe-family-title") and hasText("Whiskey Sour", substring = false)
-        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasAnyDescendant(whiskeySourTitle) or whiskeySourTitle)
+        // Lazy scrolling searches the card's merged semantics. Its title's own tag is available
+        // only in the unmerged tree, so target the actionable recipe card and then check the title.
+        val whiskeySourCard = SemanticsMatcher("Whiskey Sour recipe family card") { node ->
+            node.config.contains(SemanticsProperties.TestTag) &&
+                node.config[SemanticsProperties.TestTag].let { it.startsWith("recipe-family-") && it != "recipe-family-title" }
+        } and hasText("Whiskey Sour", substring = false)
+        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(whiskeySourCard)
         composeRule.onNode(whiskeySourTitle, useUnmergedTree = true).assertIsDisplayed().assertTextEquals("Whiskey Sour")
         composeRule.activityRule.scenario.recreate()
         composeRule.onNodeWithTag("navigation-recipes").performClick()
