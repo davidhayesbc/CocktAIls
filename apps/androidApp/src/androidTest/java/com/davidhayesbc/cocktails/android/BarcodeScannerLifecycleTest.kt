@@ -101,22 +101,25 @@ class BarcodeScannerLifecycleTest {
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("CI Manual Barcode Gin", substring = true))
             composeRule.onAllNodesWithText("CI Manual Barcode Gin", substring = true).assertCountEquals(1)
             composeRule.onNodeWithTag("intake-exit").performClick()
-            val exitingActivity = composeRule.activity
             composeRule.onNodeWithTag("navigation-more").performClick()
+            val exitingActivity = composeRule.activity
             composeRule.onNodeWithTag("app-exit").assertIsDisplayed().assertIsEnabled()
                 .performSemanticsAction(SemanticsActions.OnClick) { click -> check(click()) { "Exit action was not handled" } }
             // Invoke the visible button's actual accessibility action after scanner/window teardown.
             // finish() still must drive the real lifecycle; never close or move the scenario to force it.
             val exitDeadline = SystemClock.uptimeMillis() + 10_000
-            while (composeRule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.DESTROYED &&
+            val destroyed = androidx.lifecycle.Lifecycle.State.DESTROYED
+            while ((exitingActivity.lifecycle.currentState != destroyed || composeRule.activityRule.scenario.state != destroyed) &&
                 SystemClock.uptimeMillis() < exitDeadline
             ) {
                 SystemClock.sleep(50)
             }
-            if (composeRule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.DESTROYED) {
+            if (exitingActivity.lifecycle.currentState != destroyed || composeRule.activityRule.scenario.state != destroyed) {
                 failWithCameraUiDiagnostics("App Exit lifecycle timeout; " +
-                    "isFinishing=${exitingActivity.isFinishing}; isDestroyed=${exitingActivity.isDestroyed}; " +
-                    "state=${composeRule.activityRule.scenario.state}")
+                    "host=${System.identityHashCode(exitingActivity)} task=${exitingActivity.taskId} " +
+                    "isFinishing=${exitingActivity.isFinishing} isDestroyed=${exitingActivity.isDestroyed} " +
+                    "focused=${exitingActivity.hasWindowFocus()} hostState=${exitingActivity.lifecycle.currentState} " +
+                    "scenarioState=${composeRule.activityRule.scenario.state}")
             }
         } finally {
             removeIntakeTestDraft("CI Manual Barcode Gin", "036000291452")

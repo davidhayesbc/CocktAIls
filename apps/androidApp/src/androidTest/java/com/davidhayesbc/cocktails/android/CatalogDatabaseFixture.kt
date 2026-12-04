@@ -41,7 +41,7 @@ internal class CatalogDatabaseFixture : TestRule {
                     activity.setContent {
                         CocktailsTheme {
                             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                                CocktailsApp(repository, onExitApp = activity::finish)
+                                CocktailsApp(repository)
                             }
                         }
                     }
