@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -93,6 +93,16 @@ class BarUxAcceptanceTest {
         compose.onNodeWithText("Add label photo").assertIsDisplayed().performClick()
         compose.onNodeWithText("Take photo").assertIsDisplayed()
         compose.onNodeWithText("Choose photo").assertIsDisplayed()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithTag("saved-bottle-detail").performScrollToNode(hasTestTag("edit-saved-bottle"))
+        compose.onNodeWithTag("edit-saved-bottle").performClick()
+        compose.onNodeWithTag("saved-bottle-edit-name").performTextReplacement("Other Reserve Labelled")
+        compose.onNodeWithText("Save details").performClick()
+        val changed = repo.pantry(home).single { it.inventoryId == second.inventoryId }
+        assertEquals("Other Reserve Labelled", changed.productName)
+        assertEquals(second.ingredientId, changed.ingredientId)
+        assertEquals(second.level, changed.level)
+        assertEquals("Sample Reserve", repo.pantry(home).single { it.inventoryId == first.inventoryId }.productName)
     }
 
     @Test fun compactLargeTextMakeCanStillReachFirstBottleAction() {

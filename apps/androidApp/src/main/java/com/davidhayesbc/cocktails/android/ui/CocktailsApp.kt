@@ -2623,6 +2623,10 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 onPhotoSaved = { bytes ->
                     repository.updateSavedBottlePhoto(selectedBottle.inventoryId, bytes, System.currentTimeMillis()).also { if (it) refreshPantry() }
                 },
+                onDetailsSaved = { name, brand, quantity, abv ->
+                    repository.updateSavedBottleDetails(selectedBottle.inventoryId, name, brand, quantity, abv, System.currentTimeMillis())
+                        .also { if (it) refreshPantry() }
+                },
             )
             selectedPage == Page.MY_BAR -> MyBarScreen(
                 modifier = Modifier.padding(contentPadding),
@@ -5079,6 +5083,7 @@ private fun SavedBottleDetail(
     onFindReference: (String) -> ReferenceProductMatch?,
     onApplyReference: (ReferenceProductMatch) -> Boolean,
     onPhotoSaved: (ByteArray) -> Boolean,
+    onDetailsSaved: (String, String, String, String) -> Boolean,
 ) {
     val context = LocalContext.current
     var showPhoto by rememberSaveable(entry.inventoryId) { mutableStateOf(false) }
@@ -5182,6 +5187,10 @@ private fun SavedBottleDetail(
                     if (candidate == null) Text("No match in the installed reference catalogue.")
                     else {
                         Text(candidate.displayName)
+                        match?.source?.let { source ->
+                            Text("${source.providerLabel} · ${source.sourceDate}", style = MaterialTheme.typography.bodySmall)
+                            Text(source.attribution, style = MaterialTheme.typography.bodySmall)
+                        }
                         brand?.let { Text("Brand: $it") }
                         candidate.quantity?.let { Text(it) }
                         candidate.abv?.let { Text("$it% ABV") }
@@ -5214,6 +5223,10 @@ private fun SavedBottleDetail(
         }, modifier = Modifier.testTag("save-bottle-drink-category")) { Text("Save") } },
         dismissButton = { TextButton(onClick = { editCategory = false }) { Text("Cancel") } },
     )
+    var editDetails by rememberSaveable(entry.inventoryId) { mutableStateOf(false) }
+    if (editDetails) SavedBottleEditDialog(entry, { editDetails = false }) { name, brand, quantity, abv ->
+        onDetailsSaved(name, brand, quantity, abv).also { if (it) editDetails = false }
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize().testTag("saved-bottle-detail"),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
@@ -5253,6 +5266,7 @@ private fun SavedBottleDetail(
         }
         item {
             Column {
+                Button(onClick = { editDetails = true }, modifier = Modifier.fillMaxWidth().testTag("edit-saved-bottle")) { Text("Edit bottle details") }
                 OutlinedButton(onClick = { category = entry.drinkCategory; categoryError = false; editCategory = true },
                     modifier = Modifier.fillMaxWidth().testTag("edit-drink-category-${entry.inventoryId}")) { Text("Edit drink category") }
                 entry.barcode?.takeIf(String::isNotBlank)?.let { barcode ->
@@ -5265,6 +5279,38 @@ private fun SavedBottleDetail(
             }
         }
     }
+}
+
+@Composable
+private fun SavedBottleEditDialog(
+    entry: PantryEntry,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String) -> Boolean,
+) {
+    var name by rememberSaveable(entry.inventoryId) { mutableStateOf(entry.bottleTitle()) }
+    var brand by rememberSaveable(entry.inventoryId) { mutableStateOf(entry.brand.orEmpty()) }
+    var quantity by rememberSaveable(entry.inventoryId) { mutableStateOf(entry.bottleSize.orEmpty()) }
+    var abv by rememberSaveable(entry.inventoryId) { mutableStateOf(entry.abvPercent.orEmpty().removeSuffix("%")) }
+    var invalid by rememberSaveable(entry.inventoryId) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit bottle details") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (entry.productId != null) Text("These details are shared wherever this exact product is saved.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(name, { name = it; invalid = false }, label = { Text("Bottle name") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("saved-bottle-edit-name"))
+                OutlinedTextField(brand, { brand = it; invalid = false }, label = { Text("Brand") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(quantity, { quantity = it; invalid = false }, label = { Text("Bottle size") },
+                    placeholder = { Text("750 mL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(abv, { abv = it; invalid = false }, label = { Text("ABV %") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (invalid) Text("Couldn't save. Check the bottle size and ABV, or leave them blank.", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { Button(onClick = { invalid = !onSave(name, brand, quantity, abv) }, enabled = name.isNotBlank()) { Text("Save details") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
