@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import com.davidhayesbc.cocktails.android.product.stripJpegMetadata
 import com.davidhayesbc.cocktails.android.ui.CocktailsApp
 import com.davidhayesbc.cocktails.android.ui.theme.CocktailsTheme
 import com.davidhayesbc.cocktails.core.data.LocalCocktailRepository
@@ -53,7 +54,7 @@ class BarUxAcceptanceTest {
         label.eraseColor(android.graphics.Color.rgb(30, 100, 65))
         val bytes = ByteArrayOutputStream().use { output ->
             check(label.compress(Bitmap.CompressFormat.JPEG, 84, output))
-            output.toByteArray()
+            checkNotNull(stripJpegMetadata(output.toByteArray())) { "Could not sanitize the synthetic label JPEG" }
         }
         label.recycle()
         repeat(18) { index ->

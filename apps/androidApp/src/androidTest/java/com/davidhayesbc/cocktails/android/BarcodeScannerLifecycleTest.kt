@@ -122,7 +122,7 @@ class BarcodeScannerLifecycleTest {
     /** Compose idle does not await MainActivity's IO dispatcher catalogue transaction. */
     private fun awaitSeededMainNavigation() {
         composeRule.waitUntil(timeoutMillis = 30_000) {
-            composeRule.onAllNodesWithText("My Bar").fetchSemanticsNodes().size == 1
+            composeRule.onAllNodesWithTag("navigation-my_bar").fetchSemanticsNodes().size == 1
         }
         composeRule.onNodeWithTag("navigation-my_bar").assertIsDisplayed()
         // Waiting for navigation must not hide an import failure's fallback UI. Check the

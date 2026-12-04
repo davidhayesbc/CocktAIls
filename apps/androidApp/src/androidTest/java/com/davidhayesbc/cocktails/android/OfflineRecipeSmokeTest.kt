@@ -1661,7 +1661,8 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithText("Add or update starter collection").assertIsDisplayed().performClick()
         // Wait for the completed install, then scroll to explicitly tagged result rows.
         composeRule.waitUntil(timeoutMillis = 15_000) {
-            composeRule.onAllNodesWithText("Added 56 recipes; 0 already in your collection.").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasTestTag("starter-collection-message") and hasText("Added 56 recipes; 0 already in your collection."))
+                .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("recipe-browser-scroll")
             .performScrollToNode(hasText("Added 56 recipes; 0 already in your collection."))
@@ -1694,7 +1695,8 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("install-starter-collection"))
         composeRule.onNodeWithTag("install-starter-collection").performClick()
         composeRule.waitUntil(timeoutMillis = 15_000) {
-            composeRule.onAllNodesWithText("Added 56 recipes; 0 already in your collection.").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasTestTag("starter-collection-message") and hasText("Added 56 recipes; 0 already in your collection."))
+                .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("install-starter-collection").assertIsEnabled()
         composeRule.activityRule.scenario.recreate()
@@ -1702,7 +1704,8 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("install-starter-collection"))
         composeRule.onNodeWithTag("install-starter-collection").assertIsEnabled().performClick()
         composeRule.waitUntil(timeoutMillis = 15_000) {
-            composeRule.onAllNodesWithText("Added 0 recipes; 56 already in your collection.").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodes(hasTestTag("starter-collection-message") and hasText("Added 0 recipes; 56 already in your collection."))
+                .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Added 0 recipes; 56 already in your collection."))
         composeRule.onNodeWithText("Added 0 recipes; 56 already in your collection.").assertIsDisplayed()
