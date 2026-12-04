@@ -99,6 +99,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -5590,7 +5592,7 @@ private fun RecipeBrowser(
     onToggleFavorite: (CocktailFamilyId, Boolean) -> Unit,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
-    var selectedStyle by remember { mutableStateOf<RecipeStyle?>(null) }
+    var selectedStyle by rememberSaveable { mutableStateOf<RecipeStyle?>(null) }
     var availabilityFilter by rememberSaveable { mutableStateOf(RecipeAvailabilityFilter.ANY) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     val availableIngredients = pantry.filter { it.level != InventoryLevel.OUT }.map { it.ingredientId }.toSet()
@@ -5603,7 +5605,25 @@ private fun RecipeBrowser(
                 recipe.sources.any { it.catalogDescription?.contains(search, ignoreCase = true) == true })
     }
     val families = matching.groupBy { it.familyId }
+    val recentRows = recentDrinks.take(5).takeIf {
+        matching.isNotEmpty() && search.isBlank() && selectedStyle == null && !favoritesOnly &&
+            availabilityFilter == RecipeAvailabilityFilter.ANY
+    }.orEmpty()
+    val listState = rememberLazyListState()
+    var awaitingInstallFeedback by rememberSaveable { mutableStateOf(false) }
+    // Header, search and filters, followed by one empty-state item or the matching cards.
+    val starterCardIndex = 3 + if (matching.isEmpty()) 1 else
+        families.size + if (recentRows.isEmpty()) 0 else 1 + recentRows.size
+    LaunchedEffect(awaitingInstallFeedback, starterCollectionBusy, starterCollectionMessage, starterCardIndex) {
+        if (awaitingInstallFeedback && !starterCollectionBusy && starterCollectionMessage != null) {
+            // The result inserts the whole catalogue above this action. Bring the completed action
+            // and its result back into view even when the old first-visible item was the heading.
+            listState.scrollToItem(starterCardIndex)
+            awaitingInstallFeedback = false
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp).testTag("recipe-browser-scroll"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -5647,10 +5667,9 @@ private fun RecipeBrowser(
         } else if (matching.isEmpty()) {
             item(key = "no-matching-recipes") { Text("No recipes match these filters.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
-            if (search.isBlank() && selectedStyle == null && !favoritesOnly &&
-                availabilityFilter == RecipeAvailabilityFilter.ANY && recentDrinks.isNotEmpty()) {
+            if (recentRows.isNotEmpty()) {
                 item(key = "recently-made-heading") { Text("Recently made", style = MaterialTheme.typography.titleLarge) }
-                items(recentDrinks.take(5), key = { "recent-${it.eventId}" }) { recent ->
+                items(recentRows, key = { "recent-${it.eventId}" }) { recent ->
                     TextButton(onClick = { onOpenRecent(recent.recipeId) }) {
                         val location = recent.locationName?.let { " · $it" }.orEmpty()
                         Text("${recent.title} · ${recent.madeBy}$location")
@@ -5691,10 +5710,14 @@ private fun RecipeBrowser(
                     Text("Offline starter collection", style = MaterialTheme.typography.titleLarge)
                     Text("56 offline versions, including mocktails. Keeps your recipes and notes.", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = onSourceNotices, modifier = Modifier.testTag("starter-source-notices")) { Text("Source notices") }
-                    Button(onClick = onInstallStarterCollection, enabled = !starterCollectionBusy, modifier = Modifier.testTag("install-starter-collection")) {
+                    Button(onClick = { awaitingInstallFeedback = true; onInstallStarterCollection() },
+                        enabled = !starterCollectionBusy, modifier = Modifier.testTag("install-starter-collection")) {
                         Text(if (starterCollectionBusy) "Adding…" else "Add or update starter collection")
                     }
-                    starterCollectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (!starterCollectionBusy) starterCollectionMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("starter-collection-message").semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                 }
             }
         }
