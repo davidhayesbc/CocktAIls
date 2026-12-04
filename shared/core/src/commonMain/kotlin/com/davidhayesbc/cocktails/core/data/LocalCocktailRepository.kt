@@ -1603,11 +1603,13 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
         nowMillis: Long,
     ): Boolean {
         val name = bottleName.trim()
-        if (name.isBlank() || !isValidBottleQuantity(quantity) || !isValidBottleAbv(abv)) return false
+        val size = normalizeBottleQuantity(quantity)
+        val strength = normalizeBottleAbv(abv)?.let { if (it.endsWith("%")) it else "$it%" }
+        if (name.isBlank() || !isValidBottleQuantity(size) || !isValidBottleAbv(strength)) return false
         return editSavedProduct(inventoryId, nowMillis) { productId ->
             val product = queries.selectProductById(productId).executeAsOne()
             queries.updateProduct(product.ingredient_id, brand.trim().ifBlank { null }, name, product.barcode, productId)
-            queries.updateProductPackageFacts(normalizeBottleQuantity(quantity), normalizeBottleAbv(abv), productId)
+            queries.updateProductPackageFacts(size, strength, productId)
         }
     }
 

@@ -672,6 +672,8 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         mutableStateOf(rememberedId?.takeIf { id -> openDrafts.any { it.id == id } })
     }
     var bottleIntakeCameraMessage by remember { mutableStateOf<String?>(null) }
+    var labelReturnToReviewId by rememberSaveable { mutableStateOf<String?>(null) }
+    var reviewFromQueue by rememberSaveable { mutableStateOf(false) }
     var bottleIntakeSession by remember(repository) { mutableStateOf(repository.openBottleIntakeSession()) }
     var bottleIntakeRoute by remember(repository) {
         mutableStateOf(if (repository.openBottleIntakeSession() == null) BottleIntakeRoute.SETUP else BottleIntakeRoute.SCANNING)
@@ -1426,7 +1428,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         val queueJob = bottleEnrichmentQueue.status(draft.id)
         if (queueJob?.labelCaptureRequired == true && !bottleEnrichmentQueue.completeLabelCapture(draft.id, System.currentTimeMillis())) {
             LocalDiagnostics.recordEvent("LABEL_PHOTO_PROCESSING_FAILED")
-            if (photoWasSaved) repository.updateBottleIntakeDraft(draft.copy(photoData = null, photoSha256 = null))
+            if (photoWasSaved) repository.updateBottleIntakeDraft(draft)
             bottleLabelCaptureMessage = "The local lookup queue could not be saved. The photo remains available; retry or skip the lookup step."
             bottleIntakeSession = repository.openBottleIntakeSession()
             return false
@@ -1463,11 +1465,13 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         } else {
             "Photo skipped. $lookupMessage"
         }
-        if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            bottleIntakeRoute = BottleIntakeRoute.SCANNING
-            showBottleScanner = true
+        if (labelReturnToReviewId == draftId) {
+            labelReturnToReviewId = null
+            activeScannedDraftId = draftId
+            bottleIntakeRoute = BottleIntakeRoute.REVIEW
         } else {
             bottleIntakeRoute = BottleIntakeRoute.SCANNING
+            showBottleScanner = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         }
         return true
     }
@@ -2088,6 +2092,24 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         else if (!granted) locationMessage = "Location permission wasn't granted. Manual home selection still works."
     }
 
+    fun startLabelCamera() {
+        if (!showBottleIntake || bottleIntakeRoute !in setOf(BottleIntakeRoute.MANUAL_ENTRY, BottleIntakeRoute.CAPTURE_LABEL)) return
+        bottleLabelCaptureMessage = null
+        File(context.cacheDir, "intake-labels").mkdirs()
+        val targetId = pendingBottleLabelDraftId?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,100}")) }
+        val token = beginBottleCaptureOperation(targetId)
+        launchedBottleCameraToken = token
+        if (!persistCameraLaunch(token)) {
+            launchedBottleCameraToken = null
+            invalidateBottleCaptureOperation()
+            bottleLabelCaptureMessage = "The camera session could not be saved. The bottle is still queued; try again or skip the photo."
+        }
+    }
+
+    val labelCameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startLabelCamera()
+        else bottleLabelCaptureMessage = "Camera access is off. You can continue without a label photo."
+    }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         LocalDiagnostics.recordEvent(if (granted) "CAMERA_PERMISSION_GRANTED" else "CAMERA_PERMISSION_DENIED")
         if (granted && showAddIngredient) {
@@ -2116,6 +2138,8 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
         bottleIntakeCameraMessage = null
         bottleIntakeRoute = BottleIntakeRoute.SCANNING
         activeScannedDraftId = null
+        reviewFromQueue = false
+        labelReturnToReviewId = null
         context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE).edit().remove("active_draft_id").apply()
         if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showBottleScanner = true
         else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -2255,6 +2279,8 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 captureMessage = bottleLabelCaptureMessage,
                 permissionMessage = bottleIntakeCameraMessage,
                 pendingLabelDraftId = pendingBottleLabelDraftId,
+                labelReturnsToReview = labelReturnToReviewId != null && labelReturnToReviewId == pendingBottleLabelDraftId,
+                reviewFromQueue = reviewFromQueue,
                 labelCameraToken = cameraTokenForScreen,
                 labelCameraOutputFile = cameraTokenForScreen?.let { token ->
                     File(File(context.cacheDir, "intake-labels"), bottleCaptureTempFileName(token))
@@ -2286,21 +2312,14 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 onResumeEnrichment = ::resumeBottleEnrichment,
                 onCancelDraftSearch = ::cancelBottleSourceSearch,
                 onCaptureLabel = {
-                    bottleLabelCaptureMessage = null
-                    val directory = File(context.cacheDir, "intake-labels")
-                    directory.mkdirs()
-                    val targetId = pendingBottleLabelDraftId?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,100}")) }
-                    val token = beginBottleCaptureOperation(targetId)
-                    launchedBottleCameraToken = token
-                    if (!persistCameraLaunch(token)) {
-                        launchedBottleCameraToken = null
-                        invalidateBottleCaptureOperation()
-                        bottleLabelCaptureMessage = "The camera session could not be saved. The bottle is still queued; try again or skip the photo."
-                    }
+                    if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startLabelCamera()
+                    else labelCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                 },
                 onCaptureBottleLabel = { draftId ->
                     val exists = bottleIntakeSession?.drafts?.any { it.id == draftId } == true
                     if (exists && setPendingBottleLabelDraftId(draftId)) {
+                        labelReturnToReviewId = draftId
+                        reviewFromQueue = true
                         activeScannedDraftId = draftId
                         context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE)
                             .edit().putString("active_draft_id", draftId).apply()
@@ -2363,6 +2382,7 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                 },
                 activeReviewDraftId = activeScannedDraftId,
                 onReviewBottle = { draftId ->
+                    reviewFromQueue = bottleIntakeRoute == BottleIntakeRoute.QUEUE
                     activeScannedDraftId = draftId
                     bottleIntakeRoute = BottleIntakeRoute.REVIEW
                     context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE).edit().putString("active_draft_id", draftId).apply()
@@ -2396,10 +2416,10 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
                                         .edit().putString("active_draft_id", nextReview.id).apply()
                                 } else {
                                     activeScannedDraftId = null
-                                    bottleIntakeRoute = BottleIntakeRoute.SCANNING
+                                    bottleIntakeRoute = if (reviewFromQueue) BottleIntakeRoute.QUEUE else BottleIntakeRoute.SCANNING
                                     context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE)
                                         .edit().remove("active_draft_id").apply()
-                                    if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showBottleScanner = true
+                                    if (!reviewFromQueue && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showBottleScanner = true
                                 }
                                 result
                             }
@@ -3377,6 +3397,8 @@ internal fun BottleIntakeScreen(
     captureMessage: String?,
     permissionMessage: String?,
     pendingLabelDraftId: String? = null,
+    labelReturnsToReview: Boolean = false,
+    reviewFromQueue: Boolean = false,
     labelCameraOutputFile: File? = null,
     labelCaptureProcessing: Boolean = false,
     labelCameraToken: BottleCaptureToken? = null,
@@ -3435,6 +3457,8 @@ internal fun BottleIntakeScreen(
         captureMessage = captureMessage,
         permissionMessage = permissionMessage,
         pendingLabelDraftId = pendingLabelDraftId,
+        labelReturnsToReview = labelReturnsToReview,
+        reviewFromQueue = reviewFromQueue,
         labelCameraOutputFile = labelCameraOutputFile,
         labelCaptureProcessing = labelCaptureProcessing,
         labelCameraToken = labelCameraToken,
@@ -3497,6 +3521,8 @@ private fun BottleIntakeFlowScreen(
     captureMessage: String?,
     permissionMessage: String?,
     pendingLabelDraftId: String?,
+    labelReturnsToReview: Boolean,
+    reviewFromQueue: Boolean,
     labelCameraOutputFile: File?,
     labelCaptureProcessing: Boolean,
     labelCameraToken: BottleCaptureToken?,
@@ -3655,8 +3681,8 @@ private fun BottleIntakeFlowScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 pendingLabelDraftId?.let { id ->
-                    if (capturePhoto != null) TextButton(onClick = { onUsePendingLabel(id) }) { Text("Keep previous label & scan next") }
-                    else TextButton(onClick = { onSkipPendingLabel(id) }) { Text("Skip photo & scan next") }
+                    if (capturePhoto != null) TextButton(onClick = { onUsePendingLabel(id) }) { Text(if (labelReturnsToReview) "Keep previous label" else "Keep previous label & scan next") }
+                    else TextButton(onClick = { onSkipPendingLabel(id) }) { Text(if (labelReturnsToReview) "Return to review" else "Skip photo & scan next") }
                 }
             }
         } else when (route) {
@@ -3753,12 +3779,12 @@ private fun BottleIntakeFlowScreen(
                     ) {
                         if (capturePhoto == null) {
                             Button(onClick = onCaptureLabel, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("capture-label-${draft.id}")) { Text("Capture label") }
-                            TextButton(onClick = { onSkipPendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.fillMaxWidth().testTag("skip-label-${draft.id}")) { Text("Skip photo & scan next") }
+                            TextButton(onClick = { onSkipPendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.fillMaxWidth().testTag("skip-label-${draft.id}")) { Text(if (labelReturnsToReview) "Return to review" else "Skip photo & scan next") }
                         } else {
-                            Button(onClick = { onUsePendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("use-label-${draft.id}")) { Text("Use photo & scan next") }
+                            Button(onClick = { onUsePendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("use-label-${draft.id}")) { Text(if (labelReturnsToReview) "Save label" else "Use photo & scan next") }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = onCaptureLabel, enabled = !labelCropBusy, modifier = Modifier.weight(1f).testTag("retake-label-${draft.id}")) { Text("Retake") }
-                                TextButton(onClick = { onSkipPendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.weight(1f).testTag("skip-label-${draft.id}")) { Text("Skip photo & scan next") }
+                                TextButton(onClick = { onSkipPendingLabel(draft.id) }, enabled = !labelCropBusy, modifier = Modifier.weight(1f).testTag("skip-label-${draft.id}")) { Text(if (labelReturnsToReview) "Return to review" else "Skip photo & scan next") }
                             }
                         }
                     }
@@ -3840,12 +3866,16 @@ private fun BottleIntakeFlowScreen(
                                     !webState.searching && webState.fetchingUrl == null && !webState.extracting && webState.automaticStage == null,
                                 shape = RoundedCornerShape(28.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("accept-scanned-bottle-${draft.id}"),
-                            ) { Text(if (hasAnotherReadyBottle) "Accept & review next" else "Accept & scan next") }
+                            ) { Text(when {
+                                hasAnotherReadyBottle -> "Accept & review next"
+                                reviewFromQueue -> "Accept bottle"
+                                else -> "Accept & scan next"
+                            }) }
                             OutlinedButton(
-                                onClick = { onRouteChange(BottleIntakeRoute.SCANNING) },
+                                onClick = { onRouteChange(if (reviewFromQueue) BottleIntakeRoute.QUEUE else BottleIntakeRoute.SCANNING) },
                                 shape = RoundedCornerShape(28.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("keep-bottle-review-draft"),
-                            ) { Text("Keep draft & return to scanner") }
+                            ) { Text(if (reviewFromQueue) "Keep draft & return to Review" else "Keep draft & return to scanner") }
                         }
                     }
                 }

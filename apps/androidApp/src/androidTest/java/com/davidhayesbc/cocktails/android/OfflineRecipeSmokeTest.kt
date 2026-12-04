@@ -311,7 +311,7 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("open-bottle-queue").assertIsDisplayed()
         composeRule.onNodeWithTag("open-bottle-queue").performClick()
         composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review")
-        composeRule.onNodeWithText("0 reviewed · 2 draft bottles").assertIsDisplayed()
+        composeRule.onNodeWithText("2 drafts · 0 ready · 0 looking up").assertIsDisplayed()
         val firstQueueNode = composeRule.onAllNodes(SemanticsMatcher("bottle queue item") { node ->
             node.config.contains(SemanticsProperties.TestTag) &&
                 node.config[SemanticsProperties.TestTag].startsWith("queue-bottle-")
@@ -319,14 +319,14 @@ class OfflineRecipeSmokeTest {
         val firstQueueTag = firstQueueNode.config[SemanticsProperties.TestTag]
         val firstQueueText = firstQueueNode.config[SemanticsProperties.Text]
             .joinToString(separator = "") { it.text }
-        assertTrue(firstQueueText.contains("Bottle 1 · $bottleName"))
+        assertTrue(firstQueueText.contains(bottleName))
         val firstDraftId = firstQueueTag.removePrefix("queue-bottle-")
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag(firstQueueTag))
         // The card also contains a Reprocess button. Tap the primary photo area,
         // not the card's center, which can land on that separate child action.
         composeRule.onNodeWithTag("queue-label-photo-frame-$firstDraftId", useUnmergedTree = true)
             .assertIsDisplayed().performClick()
-        composeRule.assertIntakeRoute("Review your bottle", "after opening the restored queue bottle")
+        composeRule.assertIntakeRoute("Review bottle", "after opening the restored queue bottle")
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("bottle-intake-draft-name-0"))
         composeRule.onNodeWithTag("bottle-intake-draft-name-0").performTextClearance()
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("bottle-intake-draft-error-0"))
@@ -337,9 +337,7 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("bottle-intake-draft-name-0"))
         composeRule.onNodeWithTag("bottle-intake-draft-name-0").performTextInput(bottleName)
         composeRule.onNodeWithTag("keep-bottle-review-draft").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Scan the next bottle")
-        composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("open-bottle-queue"))
-        composeRule.onNodeWithTag("open-bottle-queue").performClick()
+        composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review")
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("batch-confirm"))
         composeRule.onNodeWithTag("batch-confirm").assertIsEnabled()
         composeRule.onNodeWithTag("batch-confirm").performClick()
@@ -1134,11 +1132,11 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithText(suggestions).assertExists()
         composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText(suggestions))
         composeRule.onNodeWithText(suggestions).assertIsDisplayed()
-        // Keep returns directly to scanning without retrying or interrupting lookup.
+        // Keep returns to the originating Review list without restarting the lookup.
         composeRule.onNodeWithTag("keep-bottle-review-draft").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Scan the next bottle")
-        composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasTestTag("batch-scan-bottles"))
-        composeRule.onNodeWithTag("batch-scan-bottles").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review")
+        composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("Resume scanner"))
+        composeRule.onNodeWithText("Resume scanner").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
