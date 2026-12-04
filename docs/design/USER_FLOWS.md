@@ -1,5 +1,7 @@
 # Navigation and key flows
 
+See the [revised Android mockups](mockups/README.md) for current screen hierarchy, shortcuts and privacy/return behavior.
+
 ## Main navigation
 
 Use four top-level destinations on phones:
