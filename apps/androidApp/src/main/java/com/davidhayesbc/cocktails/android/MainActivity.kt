@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    if (referenceReady.value) CocktailsApp(repository, onExitApp = ::finish)
+                    if (referenceReady.value) CocktailsApp(repository)
                     else Text("Preparing offline product reference…")
                 }
             }

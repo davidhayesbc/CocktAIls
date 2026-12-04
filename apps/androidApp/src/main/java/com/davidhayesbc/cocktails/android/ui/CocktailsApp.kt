@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.provider.OpenableColumns
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
@@ -471,7 +472,7 @@ private sealed interface LocationAction {
 }
 
 @Composable
-fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}) {
+fun CocktailsApp(repository: LocalCocktailRepository) {
     val context = LocalContext.current
     val openFoodFactsClient = remember(context) {
         OpenFoodFactsLookupClient(OpenFoodFactsLocalCache(SharedPreferencesLookupStorage(context)))
@@ -2774,7 +2775,6 @@ fun CocktailsApp(repository: LocalCocktailRepository, onExitApp: () -> Unit = {}
             )
             else -> HouseholdScreen(
                 modifier = Modifier.padding(contentPadding),
-                onExit = onExitApp,
                 members = members,
                 selectedMemberId = selectedMemberId,
                 onManageMembers = { showAddMember = true },
@@ -6166,7 +6166,6 @@ internal fun DetailedCaptureDebugModeSettings(
 @Composable
 private fun HouseholdScreen(
     modifier: Modifier,
-    onExit: () -> Unit,
     members: List<MemberProfile>,
     selectedMemberId: String,
     onManageMembers: () -> Unit,
@@ -6214,12 +6213,19 @@ private fun HouseholdScreen(
     onDeleteLocalModel: () -> Unit,
     onLocalAiEnabledChanged: (Boolean) -> Unit,
 ) {
+    val hostActivity = LocalActivity.current
     Column(
         modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("household-scroll").padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         BarHeading("More")
-        TextButton(onClick = onExit, modifier = Modifier.testTag("app-exit")) { Text("Exit app") }
+        if (hostActivity != null) {
+            TextButton(onClick = {
+                // Exit the live host, including after Android recreates it following camera use.
+                // This closes the UI only: saved drafts and already-scheduled work stay intact.
+                if (hostActivity.isTaskRoot) hostActivity.finishAffinity() else hostActivity.finish()
+            }, modifier = Modifier.testTag("app-exit")) { Text("Exit app") }
+        }
         SettingsSection("Homes and people")
         OutlinedButton(onClick = onManageMembers, modifier = Modifier.fillMaxWidth()) {
             Text("Member · ${members.firstOrNull { it.id == selectedMemberId }?.name ?: "Choose a member"}  ▾")
