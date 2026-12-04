@@ -44,7 +44,7 @@ class BarcodeScannerLifecycleTest {
         try {
             assertEquals(PackageManager.PERMISSION_DENIED, composeRule.activity.checkSelfPermission(Manifest.permission.CAMERA))
             awaitSeededMainNavigation()
-            composeRule.onNodeWithText("My Bar").assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("navigation-my_bar").assertIsDisplayed().performClick()
             composeRule.onAllNodesWithTag("inventory-add-ingredient").assertCountEquals(0)
             composeRule.onNodeWithTag("start-bottle-intake").performClick()
             composeRule.onNodeWithTag("intake-close").assertIsDisplayed()
@@ -78,7 +78,7 @@ class BarcodeScannerLifecycleTest {
             saveTestScreenshot(InstrumentationRegistry.getInstrumentation(), "onboarding-barcode-scanner.png")
             // Queue access is available even when no results are ready.
             composeRule.onNodeWithTag("scanner-review-queue").performClick()
-            composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Your bottle queue")
+            composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review")
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("CI Manual Barcode Gin", substring = true))
             composeRule.onAllNodesWithText("CI Manual Barcode Gin", substring = true).assertCountEquals(1)
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("Resume scanner"))
@@ -93,13 +93,14 @@ class BarcodeScannerLifecycleTest {
             composeRule.onNodeWithTag("my-bar-review-queue").assertIsDisplayed()
             composeRule.activityRule.scenario.recreate()
             awaitSeededMainNavigation()
-            composeRule.onNodeWithText("My Bar").assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("navigation-my_bar").assertIsDisplayed().performClick()
             composeRule.onNodeWithTag("my-bar-review-queue").performClick()
             composeRule.onNodeWithTag("bottle-intake-scroll").performScrollToNode(hasText("CI Manual Barcode Gin", substring = true))
             composeRule.onAllNodesWithText("CI Manual Barcode Gin", substring = true).assertCountEquals(1)
             composeRule.onNodeWithTag("intake-exit").performClick()
             val exitingActivity = composeRule.activity
-            composeRule.onNodeWithTag("my-bar-exit").assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("navigation-more").performClick()
+            composeRule.onNodeWithTag("app-exit").assertIsDisplayed().performClick()
             // finish() completes through Android lifecycle callbacks, beyond UI queue idle.
             // Observe the real transition; never close/move the scenario to force it.
             val exitDeadline = SystemClock.uptimeMillis() + 10_000
@@ -123,7 +124,7 @@ class BarcodeScannerLifecycleTest {
         composeRule.waitUntil(timeoutMillis = 30_000) {
             composeRule.onAllNodesWithText("My Bar").fetchSemanticsNodes().size == 1
         }
-        composeRule.onNodeWithText("My Bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("navigation-my_bar").assertIsDisplayed()
         // Waiting for navigation must not hide an import failure's fallback UI. Check the
         // real persistent database after first launch and again after activity recreation.
         val context = InstrumentationRegistry.getInstrumentation().targetContext

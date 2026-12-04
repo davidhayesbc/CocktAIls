@@ -1529,9 +1529,8 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             }
             writeRevision(ingredientId, "INGREDIENT", memberId, nowMillis, jsonObject("name" to jsonString(cleanedName), "category" to jsonString(cleanedCategory)))
             var linkedProductId: String? = matchingProduct?.id
-            if (originalBarcode != null || productPhotoJpeg != null) {
+            if (originalBarcode != null || productPhotoJpeg != null || cleanedBrand != null || !productName.isNullOrBlank()) {
                 val existingProduct = matchingProduct?.let { queries.selectProductById(it.id).executeAsOneOrNull() }
-                    ?: queries.selectProductForIngredient(ingredientId).executeAsOneOrNull()
                 val productId = existingProduct?.id ?: newUuidV7(nowMillis + 1)
                 val productBarcode = originalBarcode ?: existingProduct?.barcode
                 if (existingProduct == null) {
@@ -1584,6 +1583,66 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
                 }
             }
         }
+    }
+
+    /** Update this exact product, never a different brand that shares the recipe ingredient. */
+    fun updateSavedBottlePhoto(inventoryId: String, photo: ByteArray, nowMillis: Long): Boolean {
+        if (photo.size > MAX_PRODUCT_PHOTO_BYTES || !isProductPhotoJpeg(photo)) return false
+        return editSavedProduct(inventoryId, nowMillis) { productId ->
+            queries.updateProductPhoto("image/jpeg", photo, photoSha256(photo), productId)
+        }
+    }
+
+    /** Product editing does not change its barcode or the ingredient used for recipe matching. */
+    fun updateSavedBottleDetails(
+        inventoryId: String,
+        bottleName: String,
+        brand: String,
+        quantity: String,
+        abv: String,
+        nowMillis: Long,
+    ): Boolean {
+        val name = bottleName.trim()
+        val size = normalizeBottleQuantity(quantity)
+        val strength = normalizeBottleAbv(abv)?.let { if (it.endsWith("%")) it else "$it%" }
+        if (name.isBlank() || !isValidBottleQuantity(size) || !isValidBottleAbv(strength)) return false
+        return editSavedProduct(inventoryId, nowMillis) { productId ->
+            val product = queries.selectProductById(productId).executeAsOne()
+            queries.updateProduct(product.ingredient_id, brand.trim().ifBlank { null }, name, product.barcode, productId)
+            queries.updateProductPackageFacts(size, strength, productId)
+        }
+    }
+
+    private fun editSavedProduct(
+        inventoryId: String,
+        nowMillis: Long,
+        update: (String) -> Unit,
+    ): Boolean = database.transactionWithResult {
+        val bottle = queries.selectInventoryById(inventoryId).executeAsOneOrNull() ?: return@transactionWithResult false
+        val householdId = queries.selectFirstHousehold().executeAsOne().id
+        val memberId = preferredMemberId() ?: queries.selectFirstMember(householdId).executeAsOne().id
+        val productId = bottle.product_id ?: newUuidV7(nowMillis).also { id ->
+            val ingredient = queries.selectIngredientNameById(bottle.ingredient_id).executeAsOneOrNull() ?: return@transactionWithResult false
+            queries.insertProductIgnore(id, bottle.ingredient_id, null, ingredient, null, nowMillis)
+            val level = InventoryLevel.valueOf(bottle.level)
+            queries.updateInventoryById(id, level.name, nowMillis, memberId, inventoryId)
+            writeRevision(inventoryId, "INVENTORY_ITEM", memberId, nowMillis,
+                inventoryPayload(bottle.location_id, bottle.ingredient_id, id, level, bottle.drink_category))
+        }
+        update(productId)
+        val product = queries.selectProductById(productId).executeAsOne()
+        writeRevision(productId, "PRODUCT", memberId, nowMillis, jsonObject(
+            "id" to jsonString(productId),
+            "ingredientId" to jsonString(product.ingredient_id),
+            "brand" to nullableJsonString(product.brand),
+            "productName" to jsonString(product.product_name),
+            "barcode" to nullableJsonString(product.barcode),
+            "photoSha256" to nullableJsonString(product.photo_sha256),
+            "bottleQuantity" to nullableJsonString(product.bottle_quantity),
+            "abvPercent" to nullableJsonString(product.abv_percent),
+            "createdAt" to product.created_at.toString(),
+        ))
+        true
     }
 
     fun updateBottleLevel(inventoryId: String, level: InventoryLevel, nowMillis: Long): Boolean = database.transactionWithResult {

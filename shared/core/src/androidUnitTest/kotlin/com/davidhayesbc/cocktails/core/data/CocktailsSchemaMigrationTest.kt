@@ -126,8 +126,15 @@ class CocktailsSchemaMigrationTest {
             assertEquals("HALF", migratedBottle.level)
             val jpeg = minimalJpegPhoto()
             val repository = LocalCocktailRepository(database)
-            assertTrue(repository.addIngredient("Gin", "Spirit", InventoryLevel.FULL, "home-v4", 10, productPhotoJpeg = jpeg))
+            // Existing labels are changed through the exact migrated inventory entry.
+            // Adding another generic Gin must not overwrite this product by ingredient name.
+            assertTrue(repository.updateSavedBottlePhoto("stock-v4", jpeg, 10))
+            val savedBottle = repository.pantry("home-v4").single()
+            assertEquals("stock-v4", savedBottle.inventoryId)
+            assertEquals("bottle-v4", savedBottle.productId)
+            assertEquals(InventoryLevel.HALF, savedBottle.level)
             val migratedProduct = database.householdQueries.selectProductById("bottle-v4").executeAsOne()
+            assertEquals("0012345678905", migratedProduct.barcode)
             assertEquals("image/jpeg", migratedProduct.photo_mime_type)
             assertEquals(photoSha256(jpeg), migratedProduct.photo_sha256)
             assertContentEquals(jpeg, migratedProduct.photo_data)
