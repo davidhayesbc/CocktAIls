@@ -20,13 +20,22 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import com.davidhayesbc.cocktails.android.product.UserReferencePack
 import com.davidhayesbc.cocktails.android.product.stripJpegMetadata
 import com.davidhayesbc.cocktails.android.ui.CocktailsApp
 import com.davidhayesbc.cocktails.android.ui.theme.CocktailsTheme
 import com.davidhayesbc.cocktails.core.data.LocalCocktailRepository
+import com.davidhayesbc.cocktails.core.data.ReferenceProduct
+import com.davidhayesbc.cocktails.core.data.ReferenceProductCodec
+import com.davidhayesbc.cocktails.core.data.ReferenceProductPack
+import com.davidhayesbc.cocktails.core.data.USER_CONTENT_NOTICE
+import com.davidhayesbc.cocktails.core.interchange.photoSha256
 import com.davidhayesbc.cocktails.core.model.InventoryLevel
 import com.davidhayesbc.cocktails.shared.db.CocktailsDatabase
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -104,6 +113,95 @@ class BarUxAcceptanceTest {
         assertEquals(second.ingredientId, changed.ingredientId)
         assertEquals(second.level, changed.level)
         assertEquals("Sample Reserve", repo.pantry(home).single { it.inventoryId == first.inventoryId }.productName)
+    }
+
+    @Test fun catalogueLabelAppearsOnExactBottleAndPersonalPhotoStillWins() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val barcode = "5011333150725"
+        val personalBarcode = "0012345678905"
+        val siblingBarcode = "003105474011"
+        val bitmap = Bitmap.createBitmap(48, 60, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.rgb(170, 54, 62))
+        val png = ByteArrayOutputStream().use {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            it.toByteArray()
+        }
+        val personalPhoto = ByteArrayOutputStream().use {
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it))
+            checkNotNull(stripJpegMetadata(it.toByteArray()))
+        }
+        bitmap.recycle()
+        val imageSha = photoSha256(png)
+        val imageStore = UserReferencePack(context.cacheDir, File(context.filesDir, "reference-images"))
+        val fixture = ReferenceProduct(
+            recordId = "reference-fixture", rawUpc = barcode, gtin14 = barcode.padStart(14, '0'),
+            name = "Catalogue Reserve", category = "Spirits", subcategory = "Gin", sourceClass = "Gin",
+            country = "CA", litres = "0.75", containers = "1", abv = "43", lookupEligible = true,
+            exclusions = emptyList(), imageSha256 = imageSha, imageMediaType = "image/png",
+        )
+        val pack = ReferenceProductPack(
+            schemaVersion = 1, sourceId = "user-label-fixture", revision = 1, sourceDate = "2026-12",
+            snapshotDate = "2026-12-04", sourceSha256 = "a".repeat(64), sourceUrl = "https://example.invalid/catalogue",
+            licenseTitle = "Synthetic test data", licenseUrl = "https://example.invalid/license",
+            metadataIsOpen = false, metadataModified = "2026-12-04", resourceModified = "2026-12-04",
+            attribution = "Catalogue image fixture attribution", supplementalSourceSha256 = "b".repeat(64),
+            supplementalNotice = USER_CONTENT_NOTICE,
+            records = listOf(fixture, fixture.copy(recordId = "personal-fixture", rawUpc = personalBarcode,
+                gtin14 = personalBarcode.padStart(14, '0'), name = "Personal Reserve")),
+        )
+        val archive = ByteArrayOutputStream().also { output ->
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("catalog.json"))
+                zip.write(ReferenceProductCodec.encode(pack).encodeToByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("images/$imageSha.png"))
+                zip.write(png)
+                zip.closeEntry()
+            }
+        }
+        val prepared = imageStore.prepare(archive.toByteArray().inputStream(), repo::validateReferenceProducts) { true }
+        assertEquals(2, imageStore.install(prepared, repo::installReferenceProducts))
+        try {
+            assertTrue(repo.addIngredient("Gin", "Spirit", InventoryLevel.FULL, home, 2_000,
+                barcode = barcode, productName = "Catalogue Reserve"))
+            assertTrue(repo.addIngredient("Gin", "Spirit", InventoryLevel.FULL, home, 2_010,
+                barcode = siblingBarcode, productName = "Unmatched Reserve"))
+            assertTrue(repo.addIngredient("Gin", "Spirit", InventoryLevel.FULL, home, 2_020,
+                barcode = personalBarcode, productName = "Personal Reserve", productPhotoJpeg = personalPhoto))
+            val entries = repo.pantry(home)
+            val reference = entries.single { it.barcode == barcode }
+            val unmatched = entries.single { it.barcode == siblingBarcode }
+            val personal = entries.single { it.barcode == personalBarcode }
+
+            compose.setContent { CocktailsTheme(darkTheme = true) { CocktailsApp(repo) } }
+            compose.onNodeWithTag("navigation-my_bar").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Catalogue Reserve catalogue thumbnail", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Unmatched Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription("Personal Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithTag("bottle-row-${reference.inventoryId}").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Catalogue bottle image").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Catalogue image fixture attribution").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Catalogue bottle image").performClick()
+            compose.onNodeWithTag("bottle-photo-preview").assertIsDisplayed()
+            compose.onNodeWithTag("close-bottle-photo").performClick()
+            assertEquals(null, repo.pantry(home).single { it.inventoryId == reference.inventoryId }.photoData)
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.onNodeWithTag("bottle-row-${unmatched.inventoryId}").performClick()
+            compose.onNodeWithContentDescription("Catalogue bottle image").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.onNodeWithTag("bottle-row-${personal.inventoryId}").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Bottle label").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Catalogue bottle image").assertDoesNotExist()
+        } finally {
+            imageStore.image(imageSha, "image/png")?.delete()
+        }
     }
 
     @Test fun compactLargeTextMakeCanStillReachFirstBottleAction() {

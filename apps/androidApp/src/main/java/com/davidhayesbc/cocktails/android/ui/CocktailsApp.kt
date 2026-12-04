@@ -983,6 +983,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
     var stagedReferenceArchive by remember { mutableStateOf<com.davidhayesbc.cocktails.android.product.PreparedReferencePack?>(null) }
     var stagedReferenceText by remember { mutableStateOf<String?>(null) }
     var referenceImportSummary by remember { mutableStateOf("") }
+    var referenceImageGeneration by remember { mutableStateOf(0) }
     var stagedPreview by remember { mutableStateOf<HouseholdImportPreview?>(null) }
     var stagedRecipeTable by remember { mutableStateOf<RecipeImportTable?>(null) }
     var stagedRecipeFileName by remember { mutableStateOf("") }
@@ -1726,7 +1727,10 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
             coroutineScope.launch {
                 runCatching { withContext(Dispatchers.IO) {
                     if (archive != null) referenceAssets.install(archive, repository::installReferenceProducts) else referenceAssets.installText(text, repository::installReferenceProducts)
-                } }.onSuccess { shareMessage = if(it==0) "This reference catalogue is already installed." else "Imported $it references. Your bar data is unchanged." }
+                } }.onSuccess {
+                    referenceImageGeneration += 1
+                    shareMessage = if (it == 0) "This reference catalogue is already installed." else "Imported $it references. Your bar data is unchanged."
+                }
                     .onFailure { shareMessage = "Reference import was rejected. Your bar data is unchanged." }
             }
         }) { Text("Import references") } },
@@ -2631,6 +2635,8 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
             selectedPage == Page.MY_BAR && selectedBottle != null -> SavedBottleDetail(
                 modifier = Modifier.padding(contentPadding),
                 entry = selectedBottle,
+                catalogueGeneration = referenceImageGeneration,
+                onFindReferenceImage = repository::referenceImageForBarcode,
                 onBack = { selectedInventoryId = null },
                 onLevelSelected = { level ->
                     repository.updateBottleLevel(selectedBottle.inventoryId, level, System.currentTimeMillis())
@@ -2657,6 +2663,8 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 selectedLocationId = selectedLocationId,
                 pantry = pantry,
                 listState = barListState,
+                catalogueGeneration = referenceImageGeneration,
+                onFindReferenceImage = repository::referenceImageForBarcode,
                 onLocationSelected = { id ->
                     if (id != selectedLocationId) coroutineScope.launch { barListState.scrollToItem(0) }
                     selectHome(id)
@@ -5017,6 +5025,8 @@ private fun MyBarScreen(
     selectedLocationId: String,
     pantry: List<PantryEntry>,
     listState: LazyListState,
+    catalogueGeneration: Int,
+    onFindReferenceImage: (String) -> ReferenceProductMatch?,
     onLocationSelected: (String) -> Unit,
     onAddBottles: () -> Unit,
     onReviewQueue: () -> Unit,
@@ -5054,13 +5064,22 @@ private fun MyBarScreen(
             }
         }
         items(pantry, key = { it.inventoryId }) { entry ->
-            PantryRow(entry, { onBottleSelected(entry) }, { onLevelSelected(entry, it) })
+            val reference = rememberCatalogueBottleImage(
+                entry.barcode, entry.photoData != null, catalogueGeneration, maxSide = 140,
+                findReference = onFindReferenceImage,
+            )
+            PantryRow(entry, { onBottleSelected(entry) }, { onLevelSelected(entry, it) }, reference)
         }
     }
 }
 
 @Composable
-internal fun PantryRow(entry: PantryEntry, onOpen: () -> Unit, onLevelSelected: (InventoryLevel) -> Unit) {
+internal fun PantryRow(
+    entry: PantryEntry,
+    onOpen: () -> Unit,
+    onLevelSelected: (InventoryLevel) -> Unit,
+    reference: CatalogueBottleImage? = null,
+) {
     Card(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().testTag("bottle-row-${entry.inventoryId}"),
@@ -5072,7 +5091,11 @@ internal fun PantryRow(entry: PantryEntry, onOpen: () -> Unit, onLevelSelected: 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BottleThumbnail(entry.photoData, Modifier.size(width = 44.dp, height = 54.dp))
+            BottleThumbnail(
+                entry.photoData, Modifier.size(width = 44.dp, height = 54.dp),
+                if (reference != null) "${entry.bottleTitle()} catalogue thumbnail" else null,
+                reference?.bitmap,
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val name = entry.bottleTitle()
                 Text(name, style = MaterialTheme.typography.titleMedium)
@@ -5109,6 +5132,8 @@ private fun StockButton(entry: PantryEntry, onLevelSelected: (InventoryLevel) ->
 private fun SavedBottleDetail(
     modifier: Modifier,
     entry: PantryEntry,
+    catalogueGeneration: Int,
+    onFindReferenceImage: (String) -> ReferenceProductMatch?,
     onBack: () -> Unit,
     onLevelSelected: (InventoryLevel) -> Unit,
     onCategorySaved: (String) -> Boolean,
@@ -5118,6 +5143,10 @@ private fun SavedBottleDetail(
     onDetailsSaved: (String, String, String, String) -> Boolean,
 ) {
     val context = LocalContext.current
+    val referenceImage = rememberCatalogueBottleImage(
+        entry.barcode, entry.photoData != null, catalogueGeneration, maxSide = 1600,
+        findReference = onFindReferenceImage,
+    )
     var showPhoto by rememberSaveable(entry.inventoryId) { mutableStateOf(false) }
     var showPhotoOptions by rememberSaveable(entry.inventoryId) { mutableStateOf(false) }
     var photoPending by remember(entry.inventoryId) { mutableStateOf<ByteArray?>(null) }
@@ -5198,7 +5227,9 @@ private fun SavedBottleDetail(
     }
     if (showPhoto) {
         val full = remember(entry.photoData) { entry.photoData?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-        if (full != null) BottlePhotoPreview(full, "${entry.bottleTitle()} label photo") { showPhoto = false }
+            ?: referenceImage?.bitmap
+        val description = if (entry.photoData == null) "catalogue image" else "label photo"
+        if (full != null) BottlePhotoPreview(full, "${entry.bottleTitle()} $description") { showPhoto = false }
     }
     var showReference by remember(entry.inventoryId, entry.barcode) { mutableStateOf(false) }
     var reference by remember(entry.inventoryId, entry.barcode) { mutableStateOf<ReferenceProductMatch?>(null) }
@@ -5268,8 +5299,18 @@ private fun SavedBottleDetail(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val thumbnail = Modifier.fillMaxWidth().height(180.dp)
-                Box(if (entry.photoData != null) thumbnail.clickable(onClickLabel = "Open label photo") { showPhoto = true } else thumbnail) {
-                    BottleThumbnail(entry.photoData, Modifier.fillMaxSize(), if (entry.photoData != null) "Bottle label" else null)
+                val imageDescription = when {
+                    entry.photoData != null -> "Bottle label"
+                    referenceImage != null -> "Catalogue bottle image"
+                    else -> null
+                }
+                Box(if (imageDescription != null) thumbnail.clickable(onClickLabel = "Open bottle image") { showPhoto = true } else thumbnail) {
+                    BottleThumbnail(entry.photoData, Modifier.fillMaxSize(), imageDescription, referenceImage?.bitmap)
+                }
+                referenceImage?.match?.source?.let { source ->
+                    Text("Catalogue image · user-provided", style = MaterialTheme.typography.labelMedium)
+                    Text("${source.providerLabel} · ${source.sourceDate}", style = MaterialTheme.typography.bodySmall)
+                    Text(source.attribution, style = MaterialTheme.typography.bodySmall)
                 }
                 if (photoBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton(onClick = { showPhotoOptions = true }, enabled = !photoBusy && captureName == null,
