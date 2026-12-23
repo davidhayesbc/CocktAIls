@@ -8,6 +8,7 @@ import com.davidhayesbc.cocktails.android.product.BottleLabelOcrScheduler
 import com.davidhayesbc.cocktails.android.product.belongsTo
 import com.davidhayesbc.cocktails.android.product.mergeLabelAndWebEvidence
 import android.Manifest
+import com.davidhayesbc.cocktails.android.catalogue.CatalogueScreen
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.content.Context
@@ -654,6 +655,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         mutableStateOf(repository.preferredMemberId()?.takeIf { preferred -> members.any { it.id == preferred } } ?: members.firstOrNull()?.id.orEmpty())
     }
     var selectedPage by rememberSaveable { mutableStateOf(Page.MAKE) }
+    var catalogueReadyOnly by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var selectedInventoryId by rememberSaveable { mutableStateOf<String?>(null) }
     val pageState = rememberSaveableStateHolder()
     val barListState = rememberLazyListState()
@@ -2259,6 +2261,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                                 selectedInventoryId = null
                                 selectedRecipe = null
                                 recipeReturnToShop = false
+                                catalogueReadyOnly = null
                                 selectedPage = page
                             },
                             icon = { BarGlyph(BarIcon.valueOf(page.name)) },
@@ -2618,6 +2621,13 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 onOpenRecipe = { showRecipe(it, fromShop = true) },
                 onBack = { showShop = false; shopDestinationId = null },
             ) }
+            catalogueReadyOnly != null -> CatalogueScreen(
+                modifier = Modifier.padding(contentPadding),
+                home = locations.firstOrNull { it.id == selectedLocationId },
+                entries = pantry,
+                readyOnly = catalogueReadyOnly == true,
+                onClose = { catalogueReadyOnly = null },
+            )
             selectedPage == Page.MAKE -> pageState.SaveableStateProvider("make-$selectedLocationId") { MakeScreen(
                 modifier = Modifier.padding(contentPadding),
                 locations = locations,
@@ -2631,6 +2641,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 onOpenShop = ::openShop,
                 recipes = recipes,
                 onBrowseRecipes = { selectedPage = Page.RECIPES },
+                onCatalogue = { catalogueReadyOnly = true },
             ) }
             selectedPage == Page.MY_BAR && selectedBottle != null -> SavedBottleDetail(
                 modifier = Modifier.padding(contentPadding),
@@ -2683,6 +2694,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
             selectedPage == Page.RECIPES -> if (selectedRecipe == null) pageState.SaveableStateProvider("recipe-browser") {
                 RecipeBrowser(
                 modifier = Modifier.padding(contentPadding),
+                onCatalogue = { catalogueReadyOnly = false },
                 recipes = recipes,
                 pantry = pantry,
                 favoriteFamilyIds = favoriteFamilyIds,
@@ -3325,6 +3337,7 @@ private fun MakeScreen(
     recipes: List<RecipeDetail>,
     onSelectRecipe: (RecipeDetail) -> Unit,
     onBrowseRecipes: () -> Unit,
+    onCatalogue: () -> Unit,
 ) {
     val available = remember(pantry) { pantry.filter { it.level != InventoryLevel.OUT }.map { it.ingredientId }.toSet() }
     val recipeGroups = remember(recipes, available) {
@@ -3348,6 +3361,11 @@ private fun MakeScreen(
                     TextButton(onClick = onOpenShop) { Text("At the shop") }
                 }
                 locationMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        item {
+            OutlinedButton(onClick = onCatalogue, modifier = Modifier.fillMaxWidth().testTag("make-catalogue")) {
+                Text("Make from catalogue · Pantry")
             }
         }
         if (pantry.isEmpty()) {
@@ -5619,6 +5637,7 @@ private fun ShopScreen(
 @Composable
 private fun RecipeBrowser(
     modifier: Modifier,
+    onCatalogue: () -> Unit,
     recipes: List<RecipeDetail>,
     pantry: List<PantryEntry>,
     favoriteFamilyIds: Set<CocktailFamilyId>,
@@ -5669,9 +5688,14 @@ private fun RecipeBrowser(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "recipe-browser-heading") {
+            Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f)) { BarHeading("Recipes") }
                 TextButton(onClick = onAddRecipe) { Text("＋ Add recipe") }
+            }
+            OutlinedButton(onClick = onCatalogue, modifier = Modifier.fillMaxWidth().testTag("open-catalogue")) {
+                Text("Offline catalogue & pantry")
+            }
             }
         }
         item(key = "recipe-browser-search") {
