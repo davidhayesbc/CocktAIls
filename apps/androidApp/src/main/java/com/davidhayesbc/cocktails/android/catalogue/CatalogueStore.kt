@@ -20,7 +20,13 @@ internal class CatalogueStore(private val root: File) {
 
     fun current(): RecipeIndex? = synchronized(lock) { if (active.exists()) load(active) else null }
 
-    fun install(input: InputStream): RecipeIndex = synchronized(lock) {
+    fun installedDigest(): String? = synchronized(lock) {
+        if (active.isFile && active.length() in 1L..MAX_DATABASE.toLong()) digest(active.readBytes()) else null
+    }
+
+    fun install(input: InputStream): RecipeIndex = installVerified(input, null)
+
+    fun installVerified(input: InputStream, expected: String?): RecipeIndex = synchronized(lock) {
         root.mkdirs()
         val staged = File.createTempFile("recipes-", ".tmp", root)
         try {
@@ -57,6 +63,7 @@ internal class CatalogueStore(private val root: File) {
             val info = requireNotNull(manifest)
             require(info.getInt("schema") == 8 && info.getString("scope") == "private-review")
             require(staged.length() > 0 && digest(staged.readBytes()) == info.getString("sha256"))
+            require(expected == null || info.getString("sha256") == expected)
             val index = load(staged)
             index.match(emptySet()) // Exercise preparation dependencies before publication.
             require(index.formulas.size == info.getJSONObject("counts").getInt("eligible_recipe"))

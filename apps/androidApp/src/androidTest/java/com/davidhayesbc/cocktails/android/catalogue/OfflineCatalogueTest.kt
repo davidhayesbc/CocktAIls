@@ -16,6 +16,9 @@ import com.davidhayesbc.cocktails.core.model.IngredientId
 import com.davidhayesbc.cocktails.core.model.InventoryLevel
 import com.davidhayesbc.cocktails.core.model.PantryEntry
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.ZipInputStream
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -143,5 +146,118 @@ class OfflineCatalogueTest {
         compose.onNodeWithText("Exact · Water · Pantry").assertExists()
         assertEquals(setOf("water"), HomePantry(context, id).items)
         assertTrue(HomePantry(context, id + "2").items.isEmpty())
+    }
+
+    private fun sqliteDigest(zip: ByteArray) = ZipInputStream(zip.inputStream()).use {
+        assertEquals("recipes.sqlite", it.nextEntry.name)
+        digest(it.readBytes())
+    }
+
+    @Test fun downloadUsesTrustedBuildAndDoesNotForwardToken() {
+        val zip = pack()
+        val hash = sqliteDigest(zip)
+        val archive = digest(zip)
+        val run = """{"id":41,"path":".github/workflows/recipe-catalogue.yml","head_repository":{"full_name":"$CATALOGUE_REPO"},"event":"schedule","head_branch":"main","conclusion":"success"}"""
+        val other = run.replace("41", "42").replace("main", "feature")
+        val runs = """{"workflow_runs":[$other,$run]}"""
+        val artifacts = """{"artifacts":[
+            {"name":"private-recipe-candidate","expired":false,"id":120},
+            {"name":"recipe-db-v8-$hash","expired":false},
+            {"name":"private-recipe-review","expired":false,"id":123,"size_in_bytes":${zip.size},"digest":"sha256:$archive"}
+        ]}"""
+        var downloads = 0
+        var denied = false
+        val feed = GitHubCatalogueFeed("test") { url ->
+            val asset = url.host == "store.blob.core.windows.net"
+            val redirect = url.path.endsWith("/artifacts/123/zip")
+            object : HttpURLConnection(url) {
+                override fun disconnect() = Unit
+                override fun connect() = Unit
+                override fun usingProxy() = false
+                override fun getHeaderField(name: String?) = "https://store.blob.core.windows.net/signed"
+                override fun getResponseCode(): Int {
+                    assertFalse(instanceFollowRedirects)
+                    if (asset) assertNull(getRequestProperty("Authorization"))
+                    else {
+                        assertEquals("api.github.com", url.host)
+                        assertEquals("Bearer test", getRequestProperty("Authorization"))
+                    }
+                    return when {
+                        denied -> 401
+                        redirect -> 302
+                        else -> 200
+                    }
+                }
+                override fun getInputStream() = when {
+                    asset -> { downloads++; zip.inputStream() }
+                    url.path.endsWith("/recipe-catalogue.yml/runs") -> runs.byteInputStream()
+                    url.path.endsWith("/runs/41/artifacts") -> artifacts.byteInputStream()
+                    else -> error("Unexpected path")
+                }
+            }
+        }
+        assertEquals(SyncStatus.INSTALLED, refreshCatalogue(store, feed, 0).first)
+        assertEquals(hash, store.installedDigest())
+        assertEquals(SyncStatus.CURRENT, refreshCatalogue(store, feed, 41).first)
+        assertEquals(1, downloads)
+        denied = true
+        val failure = runCatching { refreshCatalogue(store, feed, 41) }.exceptionOrNull()
+        assertEquals(SyncStatus.ACCESS, (failure as FeedError).status)
+        assertEquals(2, store.current()!!.formulas.size)
+    }
+
+    @Test fun rejectsWrongDatabaseRollbackAndUnsafeAssets() {
+        val zip = pack()
+        store.install(zip.inputStream())
+        val installed = store.installedDigest()
+        var release = CatalogueBuild(20L, 1L, "0".repeat(64), digest(zip))
+        val feed = object : CatalogueFeed {
+            override fun latest() = release
+            override fun download(build: CatalogueBuild) = zip
+        }
+        assertTrue(runCatching { refreshCatalogue(store, feed, 0) }.isFailure)
+        release = release.copy(archive = "1".repeat(64))
+        assertTrue(runCatching { refreshCatalogue(store, feed, 0) }.isFailure)
+        release = release.copy(database = sqliteDigest(zip), archive = digest(zip))
+        assertTrue(runCatching { refreshCatalogue(store, feed, 21) }.isFailure)
+        assertEquals(installed, store.installedDigest())
+        listOf("http://store.blob.core.windows.net/a", "https://store.blob.core.windows.net.invalid",
+            "https://test@release-assets.githubusercontent.com/file", "https://example.com").forEach {
+            assertTrue(runCatching { assetUrl(it) }.isFailure)
+        }
+        assertTrue(runCatching { limitedBytes(zip.inputStream(), zip.size - 1) }.isFailure)
+    }
+
+    @Test fun savesOnlyWorkingAccessAndKeepsCatalogueAfterDisconnect() {
+        val zip = pack()
+        val build = CatalogueBuild(45L, 1L, sqliteDigest(zip), digest(zip))
+        val token = "github_pat_" + id
+        val updates = CatalogueUpdates(context, store, { supplied ->
+            object : CatalogueFeed {
+                override fun latest(): CatalogueBuild {
+                    if (supplied != token) throw FeedError(SyncStatus.ACCESS)
+                    return build
+                }
+                override fun download(build: CatalogueBuild) = zip
+            }
+        }, id)
+        try {
+            assertEquals(SyncStatus.ACCESS, updates.check("invalid"))
+            assertFalse(updates.state().connected)
+            assertEquals(SyncStatus.INSTALLED, updates.check(token, daily = true))
+            assertTrue(updates.state().daily)
+            assertEquals(SyncStatus.CURRENT, updates.check(background = true))
+            assertEquals(SyncStatus.ACCESS, updates.check(token + "invalid"))
+            assertEquals(SyncStatus.CURRENT, updates.check())
+            updates.setDaily(false)
+            assertNull(updates.check(background = true))
+            updates.disconnect()
+            assertFalse(updates.state().connected)
+            assertEquals(2, store.current()!!.formulas.size)
+        } finally {
+            updates.disconnect()
+            context.deleteSharedPreferences(id)
+            context.deleteSharedPreferences(id + "-access")
+        }
     }
 }

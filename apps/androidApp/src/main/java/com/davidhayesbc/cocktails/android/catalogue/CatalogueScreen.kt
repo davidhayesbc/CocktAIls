@@ -65,19 +65,20 @@ internal fun CatalogueScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
-    val store = remember(context) { CatalogueStore(File(context.noBackupFilesDir, "recipe-catalogue")) }
+    val updates = remember(context) { CatalogueUpdates(context) }
+    val store = updates.store
     val scope = rememberCoroutineScope()
     var index by remember { mutableStateOf<RecipeIndex?>(null) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var remove by remember { mutableStateOf(false) }
     var screen by rememberSaveable(home?.id) { mutableStateOf(LIBRARY) }
-    suspend fun update(action: () -> RecipeIndex?) {
+    suspend fun update(stay: Boolean = false, action: () -> RecipeIndex?) {
         busy = true
         error = null
         try {
             index = withContext(Dispatchers.IO) { action() }
-            screen = LIBRARY
+            if (!stay) screen = LIBRARY
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -93,7 +94,7 @@ internal fun CatalogueScreen(
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            update { requireNotNull(context.contentResolver.openInputStream(uri)).use(store::install) }
+            update { requireNotNull(context.contentResolver.openInputStream(uri)).use(updates::importZip) }
         }
     }
     fun back() {
@@ -112,7 +113,7 @@ internal fun CatalogueScreen(
                 Text(screen, style = MaterialTheme.typography.titleLarge)
                 Text(home?.name ?: "No home selected", style = MaterialTheme.typography.bodySmall)
             }
-            if (loaded != null && screen == LIBRARY) TextButton(onClick = { screen = MANAGE }) { Text(MANAGE) }
+            if (!busy && loaded != null && screen == LIBRARY) TextButton(onClick = { screen = MANAGE }) { Text(MANAGE) }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         when {
@@ -122,8 +123,19 @@ internal fun CatalogueScreen(
             ) {
                 Text(if (loaded == null) "Bring your recipe collection offline" else
                     loaded.formulas.size.toString() + " recipes installed", style = MaterialTheme.typography.headlineSmall)
-                Text("Choose the private recipe review ZIP from CockTAIlsData. Only open a trusted download. The collection stays on this device, separate from your personal recipes.")
-                Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("catalogue-install")) {
+                CatalogueConnection(
+                    state = updates.state(), installed = loaded != null,
+                    sync = { token, daily -> scope.launch {
+                        update(stay = true) { updates.check(token, daily); store.current() }
+                    } },
+                    setDaily = { enabled -> scope.launch {
+                        update(stay = true) { updates.setDaily(enabled); loaded }
+                    } },
+                    disconnect = { scope.launch { update(stay = true) { updates.disconnect(); loaded } } },
+                )
+                if (loaded != null) Button(onClick = { screen = LIBRARY }) { Text("Browse catalogue") }
+                Text("You can also import a trusted review ZIP. Importing pauses automatic updates.")
+                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("catalogue-install")) {
                     Text(if (loaded == null) "Choose catalogue ZIP" else "Update from ZIP")
                 }
                 if (loaded != null) {
@@ -140,10 +152,10 @@ internal fun CatalogueScreen(
         }
     }
     if (remove) AlertDialog(onDismissRequest = { remove = false }, title = { Text("Remove offline catalogue?") },
-        text = { Text("Your bar, personal recipes and pantry selections will be kept.") },
+        text = { Text("This disconnects updates and removes the saved token. Your bar, personal recipes and pantry selections will be kept.") },
         confirmButton = { TextButton(onClick = {
             remove = false
-            scope.launch { update { store.remove(); null } }
+            scope.launch { update { updates.remove(); null } }
         }) { Text("Remove") } },
         dismissButton = { TextButton(onClick = { remove = false }) { Text("Cancel") } })
 }
