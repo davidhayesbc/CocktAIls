@@ -63,6 +63,7 @@ dependencies {
     implementation(project(":shared:core"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.sqldelight.android.driver)
+    implementation("androidx.sqlite:sqlite-bundled:2.5.2")
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
