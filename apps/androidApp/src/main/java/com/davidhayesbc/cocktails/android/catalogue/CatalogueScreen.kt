@@ -149,7 +149,7 @@ internal fun CatalogueScreen(
 }
 
 @Composable
-private fun ColumnScope.CatalogueContent(
+internal fun ColumnScope.CatalogueContent(
     index: RecipeIndex, homeId: String, entries: List<PantryEntry>, readyOnly: Boolean, screen: String,
     navigate: (String) -> Unit,
 ) {

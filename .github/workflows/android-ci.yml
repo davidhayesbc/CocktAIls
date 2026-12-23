@@ -96,7 +96,7 @@ jobs:
 
   emulator-smoke:
     name: Android offline launch and persistence smoke test
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/offline-recipe-catalogue') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
