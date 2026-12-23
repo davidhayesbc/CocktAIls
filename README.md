@@ -40,3 +40,13 @@ The debug APK is created at `apps/androidApp/build/outputs/apk/debug/androidApp-
 ## Current state
 
 The product and architecture foundation is in place, and Android development has started. The current build includes multiple local homes, ingredient and recipe entry, approximate inventory tracking, recipe search/style filters, tasting notes, and shop insights. See the [Phase 1 plan](docs/planning/PHASE_1_PLAN.md) for the remaining milestones and the app READMEs for platform status.
+
+## Offline recipe catalogue and pantry
+
+1. Download a trusted schema 8 private recipe review ZIP to your phone. Leave it zipped. The APK contains the reader only.
+2. Open **Recipes → Offline catalogue & pantry → Choose catalogue ZIP**. Select the ZIP in Android's file picker. The app checks the database digest, schema, integrity and recipe count before replacing the installed copy. A digest checks file consistency only. Always check the source of a download.
+3. Choose a home on **Make** and open **Make from catalogue · Pantry**. Check **Bottles** for unresolved products. Bottles marked Out never count. Confirm a match locally or correct the barcode or size in My Bar.
+4. Open **Pantry** and check what you have. The default is empty. **Add basics** previews water, sugar, club soda, citrus fruit and juice, eggs, whites and yolks. Confirm to add available items and uncheck anything missing. Clear pantry affects just this home.
+5. Use **Make now** for achievable versions, **Missing one** for near matches, or **All** to search the installed collection. Tap a result for quantities, version choices, substitutes, preparation steps, instructions and attribution. Results assume enough stock and exclude optional garnishes from availability.
+
+The private catalogue is read-only and separate from personal recipes, starter packs, household backups, favorites and notes. The device stores pantry selections and confirmed bottle matches per home. Changing bottle identity invalidates a saved match. **Manage** lets you update the collection from another ZIP, read source notices or remove the collection for all homes. Keep a copy of the ZIP for reinstalls. Never commit private packs or personal exports to this repository.

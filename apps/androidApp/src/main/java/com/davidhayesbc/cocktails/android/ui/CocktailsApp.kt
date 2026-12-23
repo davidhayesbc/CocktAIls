@@ -9,6 +9,7 @@ import com.davidhayesbc.cocktails.android.product.belongsTo
 import com.davidhayesbc.cocktails.android.product.mergeLabelAndWebEvidence
 import android.Manifest
 import com.davidhayesbc.cocktails.android.catalogue.CatalogueScreen
+import com.davidhayesbc.cocktails.android.catalogue.CatalogueSummary
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.content.Context
@@ -3364,9 +3365,7 @@ private fun MakeScreen(
             }
         }
         item {
-            OutlinedButton(onClick = onCatalogue, modifier = Modifier.fillMaxWidth().testTag("make-catalogue")) {
-                Text("Make from catalogue · Pantry")
-            }
+            CatalogueSummary(selectedLocationId, pantry, onCatalogue)
         }
         if (pantry.isEmpty()) {
             item {
@@ -3380,7 +3379,7 @@ private fun MakeScreen(
             }
         } else {
             item { Text("Ready to make", style = MaterialTheme.typography.titleLarge) }
-            if (readyRecipes.isEmpty()) item { Text("Nothing ready with this bar yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (readyRecipes.isEmpty()) item { Text("No personal recipes ready with this bar yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(readyRecipes.take(5), key = { "ready-${it.id.value}" }) { recipe ->
                 LinkedRecipeCard(recipe, recipe.style.label) { onSelectRecipe(recipe) }
             }
@@ -5689,13 +5688,13 @@ private fun RecipeBrowser(
     ) {
         item(key = "recipe-browser-heading") {
             Column {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Box(Modifier.weight(1f)) { BarHeading("Recipes") }
-                TextButton(onClick = onAddRecipe) { Text("＋ Add recipe") }
-            }
-            OutlinedButton(onClick = onCatalogue, modifier = Modifier.fillMaxWidth().testTag("open-catalogue")) {
-                Text("Offline catalogue & pantry")
-            }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.weight(1f)) { BarHeading("Recipes") }
+                    TextButton(onClick = onAddRecipe) { Text("＋ Add recipe") }
+                }
+                OutlinedButton(onClick = onCatalogue, modifier = Modifier.fillMaxWidth().testTag("open-catalogue")) {
+                    Text("Offline catalogue & pantry")
+                }
             }
         }
         item(key = "recipe-browser-search") {

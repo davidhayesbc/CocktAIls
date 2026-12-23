@@ -5,7 +5,9 @@ internal data class Formula(
     val id: String, val family: String, val title: String, val source: String, val origin: String,
     val instructions: String, val glass: String, val garnish: String, val score: Int,
     val citation: String, val review: String, val pours: List<Pour>,
-)
+) {
+    val search = normalizeLabel(title + " " + pours.joinToString(" ") { it.label })
+}
 internal data class Alternative(val required: String, val via: String, val family: String, val kind: Fit, val reason: String)
 internal data class Input(val id: String, val amount: String, val policy: String)
 internal data class Preparation(val id: String, val method: String, val details: String, val inputs: List<Input>)
@@ -32,7 +34,6 @@ internal data class Drink(val formula: Formula, val lines: List<MatchedPour>) {
         equivalents > 0 -> "With equivalent"
         else -> "Ready"
     }
-    val search = normalizeLabel(formula.title + " " + lines.joinToString(" ") { it.pour.label })
 }
 
 internal class RecipeIndex(

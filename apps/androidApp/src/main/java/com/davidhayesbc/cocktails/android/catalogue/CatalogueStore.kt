@@ -58,6 +58,7 @@ internal class CatalogueStore(private val root: File) {
             require(info.getInt("schema") == 8 && info.getString("scope") == "private-review")
             require(staged.length() > 0 && digest(staged.readBytes()) == info.getString("sha256"))
             val index = load(staged)
+            index.match(emptySet()) // Exercise preparation dependencies before publication.
             require(index.formulas.size == info.getJSONObject("counts").getInt("eligible_recipe"))
             Files.move(staged.toPath(), active.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             index
@@ -146,7 +147,7 @@ internal class CatalogueStore(private val root: File) {
         val notices = "Private offline collection. CocktAIls grouped variants and normalized measures, ingredient identities and garnishes. Original book rights remain with their owners.\n\n" +
             (sourceNotes + bcNotes).joinToString("\n\n")
         RecipeIndex(names, formulas, coverage, alternatives, preps,
-            BottleIndex(products, excluded, names, aliases, coverage), notices).also { it.match(emptySet()) }
+            BottleIndex(products, excluded, names, aliases, coverage), notices)
     }
 }
 

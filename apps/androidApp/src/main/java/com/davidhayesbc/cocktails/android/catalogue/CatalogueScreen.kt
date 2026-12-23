@@ -161,7 +161,7 @@ internal fun ColumnScope.CatalogueContent(
     var recipe by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(if (readyOnly) READY else ALL) }
     var query by rememberSaveable { mutableStateOf("") }
-    val listState = rememberLazyListState()
+    val listState = key(filter, query) { rememberLazyListState() }
     val bottles by produceState<List<BottleResult>?>(null, index, entries, choices) {
         value = null
         value = withContext(Dispatchers.Default) { index.bottles.resolve(entries, choices) }
@@ -173,9 +173,15 @@ internal fun ColumnScope.CatalogueContent(
     }
     val held = bar.mapNotNull { it.ingredient }.toSet()
     when (screen) {
-        PANTRY -> IngredientPicker(index, selected, null) { id ->
-            selected = if (id in selected) selected - id else selected + id
-            local.items = selected
+        PANTRY -> {
+            PantryActions(index, selected) { updated ->
+                selected = updated
+                local.items = updated
+            }
+            IngredientPicker(index, selected, null) { id ->
+                selected = if (id in selected) selected - id else selected + id
+                local.items = selected
+            }
         }
         PICK -> {
             val target = bar.find { it.key == bottleKey && it.editable }
@@ -221,7 +227,7 @@ internal fun ColumnScope.CatalogueContent(
                     val text = normalizeLabel(query)
                     families.mapNotNull { group ->
                         val drink = group.firstOrNull { option ->
-                            (text.isEmpty() || text in option.search) && when (filter) {
+                            (text.isEmpty() || text in option.formula.search) && when (filter) {
                                 READY -> option.missing.isEmpty()
                                 ONE -> option.missing.size == 1 && group.first().missing.isNotEmpty()
                                 else -> true
@@ -229,9 +235,6 @@ internal fun ColumnScope.CatalogueContent(
                         }
                         drink?.let { it to group.size }
                     }
-                }
-                LaunchedEffect(query, filter) {
-                    if (listState.firstVisibleItemIndex >= visible.size) listState.scrollToItem(0)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     OutlinedButton(onClick = { navigate(PANTRY) }, modifier = Modifier.testTag("catalogue-pantry")) {
@@ -266,8 +269,9 @@ internal fun ColumnScope.CatalogueContent(
     }
 }
 
-private val everyday = listOf("water", "sugar", "club-soda", "lemon", "lemon-juice", "lime", "lime-juice",
-    "orange", "orange-juice", "egg", "egg-white", "egg-yolk", "ginger-beer", "honey", "simple-syrup")
+private val basics = listOf("water", "sugar", "club-soda", "lemon", "lemon-juice", "lime", "lime-juice",
+    "orange", "orange-juice", "egg", "egg-white", "egg-yolk")
+private val everyday = basics + listOf("ginger-beer", "honey", "simple-syrup")
 
 @Composable
 private fun ColumnScope.IngredientPicker(index: RecipeIndex, selected: Set<String>, bottle: String?, choose: (String) -> Unit) {
@@ -281,7 +285,7 @@ private fun ColumnScope.IngredientPicker(index: RecipeIndex, selected: Set<Strin
         val text = normalizeLabel(query)
         (if (bottle == null) common else items).filter { text in normalizeLabel(index.names.getValue(it)) || text in normalizeLabel(it) }
     }
-    Text(bottle ?: "Select what's on hand at this home. Juice, whole fruit and egg parts are separate. Changes save automatically.")
+    Text(bottle ?: "Changes save for this home. Select fruit, juice and egg parts separately.")
     OutlinedTextField(query, { query = it }, label = { Text("Find ingredient") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     if (bottle == null) Text(selected.size.toString() + " selected", style = MaterialTheme.typography.labelLarge)
     key(query) {
@@ -369,6 +373,60 @@ private fun ColumnScope.DrinkDetails(
                 Text(it, style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = notices) { Text("Sources and licences") }
+        }
+    }
+}
+
+@Composable
+private fun PantryActions(index: RecipeIndex, selected: Set<String>, save: (Set<String>) -> Unit) {
+    var action by remember { mutableStateOf<String?>(null) }
+    val additions = basics.filter { it in index.names && it !in selected }
+    Row(horizontalArrangement = spacing) {
+        OutlinedButton(enabled = additions.isNotEmpty(), onClick = { action = "Add basics" },
+            modifier = Modifier.testTag("catalogue-add-basics")) { Text("Add basics") }
+        TextButton(enabled = selected.isNotEmpty(), onClick = { action = "Clear pantry" }) { Text("Clear pantry") }
+    }
+    action?.let { title ->
+        val clear = title == "Clear pantry"
+        AlertDialog(
+            onDismissRequest = { action = null },
+            title = { Text("$title for this home?") },
+            text = { Text(if (clear) "Remove all pantry checks here. Your bottles will stay unchanged."
+                else additions.joinToString { index.names.getValue(it) }) },
+            confirmButton = { TextButton(onClick = {
+                save(if (clear) emptySet() else selected + additions)
+                action = null
+            }) { Text(if (clear) "Clear" else "Add") } },
+            dismissButton = { TextButton(onClick = { action = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+internal fun CatalogueSummary(homeId: String, entries: List<PantryEntry>, open: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val summary by produceState<String?>(null, homeId, entries) {
+        value = null
+        if (homeId.isNotBlank()) value = withContext(Dispatchers.IO) {
+            try {
+                val index = CatalogueStore(File(context.noBackupFilesDir, "recipe-catalogue")).current()
+                    ?: return@withContext null
+                val pantry = HomePantry(context, homeId)
+                val ids = index.bottles.resolve(entries, pantry.choices()).mapNotNull { it.ingredient }
+                val picks = index.match(pantry.items + ids).map { it.first() }.filter { it.missing.isEmpty() }
+                if (picks.isEmpty()) "No catalogue matches yet · Check your pantry"
+                else picks.size.toString() + " makeable · " + picks.take(3).joinToString { it.formula.title }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                "Open the catalogue to reinstall your collection"
+            }
+        }
+    }
+    OutlinedButton(onClick = open, modifier = Modifier.fillMaxWidth().testTag("make-catalogue")) {
+        Column {
+            Text("Make from catalogue · Pantry")
+            summary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
