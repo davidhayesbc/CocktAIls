@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.davidhayesbc.cocktails.core.model.HomeLocation
 import com.davidhayesbc.cocktails.core.model.PantryEntry
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +62,7 @@ private val spacing = Arrangement.spacedBy(10.dp)
 internal fun CatalogueScreen(
     modifier: Modifier, home: HomeLocation?, entries: List<PantryEntry>, readyOnly: Boolean,
     onClose: () -> Unit,
+    initialScreen: String = LIBRARY,
 ) {
     val context = LocalContext.current.applicationContext
     val updates = remember(context) { CatalogueUpdates(context) }
@@ -72,13 +72,13 @@ internal fun CatalogueScreen(
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var remove by remember { mutableStateOf(false) }
-    var screen by rememberSaveable(home?.id) { mutableStateOf(LIBRARY) }
+    var screen by rememberSaveable(home?.id) { mutableStateOf(initialScreen) }
     suspend fun update(stay: Boolean = false, action: () -> RecipeIndex?) {
         busy = true
         error = null
         try {
             index = withContext(Dispatchers.IO) { action() }
-            if (!stay) screen = LIBRARY
+            if (!stay) screen = initialScreen
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -100,8 +100,8 @@ internal fun CatalogueScreen(
     fun back() {
         when (screen) {
             PICK -> screen = BAR
-            LIBRARY -> onClose()
-            else -> screen = LIBRARY
+            initialScreen, LIBRARY -> onClose()
+            else -> screen = initialScreen
         }
     }
     BackHandler { back() }
@@ -133,7 +133,7 @@ internal fun CatalogueScreen(
                     } },
                     disconnect = { scope.launch { update(stay = true) { updates.disconnect(); loaded } } },
                 )
-                if (loaded != null) Button(onClick = { screen = LIBRARY }) { Text("Browse catalogue") }
+                if (loaded != null) Button(onClick = onClose) { Text("Back to cocktails") }
                 Text("You can also import a trusted review ZIP. Importing pauses automatic updates.")
                 OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("catalogue-install")) {
                     Text(if (loaded == null) "Choose catalogue ZIP" else "Update from ZIP")
@@ -188,11 +188,11 @@ internal fun ColumnScope.CatalogueContent(
         PANTRY -> {
             PantryActions(index, selected) { updated ->
                 selected = updated
-                local.items = updated
+                local.items = (local.items - index.names.keys) + updated
             }
             IngredientPicker(index, selected, null) { id ->
                 selected = if (id in selected) selected - id else selected + id
-                local.items = selected
+                local.items = (local.items - index.names.keys) + selected
             }
         }
         PICK -> {
@@ -206,7 +206,7 @@ internal fun ColumnScope.CatalogueContent(
         }
         BAR -> LazyColumn(Modifier.weight(1f), verticalArrangement = spacing) {
             item { Text("Only bottles in stock at this home are shown. Confirm uncertain matches here. Correct barcode or size conflicts in My Bar.") }
-            items(bar, key = { it.key }) { result ->
+            items(bar.sortedBy { it.ingredient != null }, key = { it.key }) { result ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
                         Text(result.title, style = MaterialTheme.typography.titleMedium)
@@ -319,7 +319,7 @@ private fun ColumnScope.IngredientPicker(index: RecipeIndex, selected: Set<Strin
     }
 }
 
-private fun sourceName(id: String) = when (id) {
+internal fun sourceName(id: String) = when (id) {
     "bar" -> "Bar Assistant"
     "iba" -> "IBA snapshot"
     "decent-pdt" -> "PDT"
@@ -328,12 +328,22 @@ private fun sourceName(id: String) = when (id) {
 }
 
 @Composable
-private fun ColumnScope.DrinkDetails(
+internal fun ColumnScope.DrinkDetails(
     index: RecipeIndex, variants: List<Drink>, recipe: String, pantry: Set<String>,
     select: (String) -> Unit, notices: () -> Unit,
+    extra: @Composable (() -> Unit)? = null,
 ) {
     val drink = variants.first { it.formula.id == recipe }
     val spec = drink.formula
+    var servings by rememberSaveable(spec.id) { mutableStateOf(spec.servings ?: 1.0) }
+    fun amount(pour: Pour): String {
+        val base = spec.servings ?: return pour.amount
+        val quantity = pour.quantity ?: return pour.amount
+        if (pour.unit in listOf("topup", "as written") || pour.unit.isBlank()) return pour.amount
+        fun format(value: Double) = java.text.DecimalFormat("0.##").format(value * servings / base)
+        val range = pour.maxQuantity?.takeUnless { it == quantity }?.let { "–" + format(it) }.orEmpty()
+        return format(quantity) + range + " " + pour.unit
+    }
     fun name(id: String) = index.names[id] ?: id
     fun stock(id: String) = name(id) + if (id in pantry) " · Pantry" else ""
     key(recipe) {
@@ -350,10 +360,17 @@ private fun ColumnScope.DrinkDetails(
                 }
             }
             if (spec.glass.isNotBlank()) Text("Glass · " + spec.glass)
+            extra?.invoke()
+            if (spec.servings != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Servings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { servings = (servings - 0.5).coerceAtLeast(0.5) }, enabled = servings > 0.5) { Text("−") }
+                Text(java.text.DecimalFormat("0.##").format(servings))
+                IconButton(onClick = { servings = (servings + 0.5).coerceAtMost(24.0) }, enabled = servings < 24.0) { Text("+") }
+            } else Text("Yield is not specified; quantities are shown as written.", style = MaterialTheme.typography.bodySmall)
             Text("Ingredients", style = MaterialTheme.typography.titleLarge)
             drink.lines.forEach { (pour, offer) ->
                 Column(Modifier.fillMaxWidth()) {
-                    Text(listOf(pour.amount, pour.label, pour.note, if (pour.optional) "Optional" else "")
+                    Text(listOf(amount(pour), pour.label, pour.note, if (pour.optional) "Optional" else "")
                         .filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.titleMedium)
                     val match = when (offer.kind) {
                         Fit.MISSING -> if (pour.optional) "Not stocked" else "Missing"
@@ -411,34 +428,5 @@ private fun PantryActions(index: RecipeIndex, selected: Set<String>, save: (Set<
             }) { Text(if (clear) "Clear" else "Add") } },
             dismissButton = { TextButton(onClick = { action = null }) { Text("Cancel") } },
         )
-    }
-}
-
-@Composable
-internal fun CatalogueSummary(homeId: String, entries: List<PantryEntry>, open: () -> Unit) {
-    val context = LocalContext.current.applicationContext
-    val summary by produceState<String?>(null, homeId, entries) {
-        value = null
-        if (homeId.isNotBlank()) value = withContext(Dispatchers.IO) {
-            try {
-                val index = CatalogueStore(File(context.noBackupFilesDir, "recipe-catalogue")).current()
-                    ?: return@withContext null
-                val pantry = HomePantry(context, homeId)
-                val ids = index.bottles.resolve(entries, pantry.choices()).mapNotNull { it.ingredient }
-                val picks = index.match(pantry.items + ids).map { it.first() }.filter { it.missing.isEmpty() }
-                if (picks.isEmpty()) "No catalogue matches yet · Check your pantry"
-                else picks.size.toString() + " makeable · " + picks.take(3).joinToString { it.formula.title }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                "Open the catalogue to reinstall your collection"
-            }
-        }
-    }
-    OutlinedButton(onClick = open, modifier = Modifier.fillMaxWidth().testTag("make-catalogue")) {
-        Column {
-            Text("Make from catalogue · Pantry")
-            summary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        }
     }
 }

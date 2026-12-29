@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 
 /** Reference-only content is never copied into the user's label photo or sent to OCR. */
 @Composable
-internal fun UserReferenceContent(product: ReferenceProduct?, hasUserPhoto: Boolean) {
+internal fun UserReferenceContent(product: ReferenceProduct?, hasUserPhoto: Boolean, showDescription: Boolean = true) {
     if (product == null) return
     val context = LocalContext.current
     val imageHash = product.imageSha256
@@ -50,7 +50,7 @@ internal fun UserReferenceContent(product: ReferenceProduct?, hasUserPhoto: Bool
             } }
         }
     }
-    product.referenceDescription?.let {
+    if (showDescription) product.referenceDescription?.let {
         Text("Reference description · user-provided", style=MaterialTheme.typography.labelMedium)
         Text(it, style=MaterialTheme.typography.bodySmall)
     }

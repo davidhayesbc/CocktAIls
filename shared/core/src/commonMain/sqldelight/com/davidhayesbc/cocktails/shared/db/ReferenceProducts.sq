@@ -35,3 +35,11 @@ WHERE gtin14 = ? AND lookup_eligible = 1;
 
 countProducts:
 SELECT count(*) FROM reference_product;
+
+-- Candidate lookup only; the repository verifies the product name on decoded records.
+searchNames:
+SELECT reference_product.record_json, reference_catalog.metadata_json
+FROM reference_product JOIN reference_catalog USING (source_id)
+WHERE lookup_eligible = 1 AND instr(lower(record_json), lower(?)) > 0
+ORDER BY source_id, record_id
+LIMIT 250;

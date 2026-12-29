@@ -104,7 +104,8 @@ internal class CatalogueStore(private val root: File) {
             }
             val note = text(6).takeUnless { it in listOf("add", "garnish", "Optional", unit) }.orEmpty()
             pours.getOrPut(id) { mutableListOf() }.add(Pour(getText(2), amount, note, getLong(7) != 0L,
-                choices[id to getLong(1)].orEmpty()))
+                choices[id to getLong(1)].orEmpty(),
+                text(3).toDoubleOrNull(), text(4).toDoubleOrNull(), unit))
         }
         val formulas = db.rows("""SELECT r.id,r.family,r.title,r.source,r.origin,r.instructions,r.glass,r.garnish,
             q.score,d.cite_as,v.reason,CAST(v.batch AS TEXT),CAST(v.min_servings AS TEXT),CAST(v.max_servings AS TEXT),v.evidence,d.creator_credit
@@ -118,7 +119,8 @@ internal class CatalogueStore(private val root: File) {
                 .filter(String::isNotBlank).distinct().joinToString("–").ifBlank { "yield unknown" } else ""
             Formula(id, getText(1), getText(2), getText(3), text(4), getText(5), text(6), text(7),
                 getLong(8).toInt(), listOf(text(9), text(15)).filter(String::isNotBlank).joinToString("\n"),
-                listOf(servings, text(10), text(14)).filter(String::isNotBlank).distinct().joinToString("\n"), lines)
+                listOf(servings, text(10), text(14)).filter(String::isNotBlank).distinct().joinToString("\n"), lines,
+                text(12).toDoubleOrNull()?.takeIf { value -> value.isFinite() && value > 0 && value == text(13).toDoubleOrNull() })
         }
         require(formulas.isNotEmpty())
         val alternatives = db.rows("SELECT required,via,family,kind,reason FROM match_rule") {

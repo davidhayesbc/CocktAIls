@@ -45,6 +45,8 @@ class BarcodeScannerLifecycleTest {
     @Test
     fun denialKeepsManualEntryAvailableThenGrantOpensScannerAcrossLifecycle() {
         try {
+            InstrumentationRegistry.getInstrumentation().targetContext
+                .getSharedPreferences("cocktails_intake_setup", android.content.Context.MODE_PRIVATE).edit().clear().commit()
             assertEquals(PackageManager.PERMISSION_DENIED, composeRule.activity.checkSelfPermission(Manifest.permission.CAMERA))
             awaitSeededMainNavigation()
             composeRule.onNodeWithTag("navigation-my_bar").assertIsDisplayed().performClick()

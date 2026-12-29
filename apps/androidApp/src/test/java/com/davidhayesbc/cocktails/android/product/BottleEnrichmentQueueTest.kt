@@ -3,6 +3,7 @@ package com.davidhayesbc.cocktails.android.product
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +41,27 @@ class BottleEnrichmentQueueTest {
         val storage = MemoryStorage()
         val first = BottleEnrichmentQueue(storage).prepareScannedDraft("session", "draft", false, 1)!!
         assertTrue(first.labelCaptureRequired)
-        assertEquals(BottleEnrichmentStatus.QUEUED, first.status)
+        assertEquals(BottleEnrichmentStatus.CAPTURE_REQUIRED, first.status)
+        assertNull(first.attemptToken)
         val restored = BottleEnrichmentQueue(storage)
         assertEquals(first, restored.prepareScannedDraft("session", "draft", false, 2))
         assertEquals(listOf(first), restored.recoverInterrupted())
         assertTrue(restored.completeLabelCapture("draft", 3))
         assertFalse(restored.status("draft")!!.labelCaptureRequired)
-        assertEquals(first.attemptToken, restored.status("draft")!!.attemptToken)
-        assertTrue(restored.beginQueued("session", "draft", BottleEnrichmentOperation.FIRECRAWL_SEARCH, first.attemptToken!!, 4) != null)
+        val queued = restored.enqueue("session", "draft", 4)!!
+        assertTrue(restored.beginQueued("session", "draft", BottleEnrichmentOperation.FIRECRAWL_SEARCH, queued.attemptToken!!, 5) != null)
+    }
+
+    @Test fun explicitNameSelectionNeverSchedulesProviderWorkOrRestoresPhotoGate() {
+        val storage = MemoryStorage()
+        val queue = BottleEnrichmentQueue(storage)
+        assertNotNull(queue.prepareScannedDraft("session", "draft", false, 1))
+        assertTrue(queue.acceptCatalogueName("draft", 2))
+        val restored = BottleEnrichmentQueue(storage).recoverInterrupted().single()
+        assertEquals(BottleEnrichmentStatus.READY_FOR_REVIEW, restored.status)
+        assertEquals("USER_SELECTED_CATALOGUE_NAME", restored.resultCode)
+        assertFalse(restored.labelCaptureRequired)
+        assertNull(restored.attemptToken)
     }
 
     @Test

@@ -155,6 +155,18 @@ class ReferenceProductStore(private val database: CocktailsDatabase) {
             .singleOrNull()
     }
 
+    /** Offline candidates only: a name selection is not evidence of a barcode match. */
+    fun searchNames(query: String): List<ReferenceProductMatch> {
+        val search = query.trim().take(80)
+        if (search.length < 3) return emptyList()
+        return queries.searchNames(search).executeAsList().mapNotNull { row ->
+            val product = ReferenceProductCodec.decodeRecord(Json.parseToJsonElement(row.record_json).jsonObject)
+            if (!product.name.contains(search, ignoreCase = true)) null
+            else ReferenceProductMatch(product, ReferenceProductCodec.decode(row.metadata_json))
+        }.sortedWith(compareBy({ !it.product.name.startsWith(search, ignoreCase = true) }, { it.product.name }, { it.product.quantity.orEmpty() }))
+            .take(40)
+    }
+
     fun lookup(barcode: String): ReferenceProductMatch? {
         val normalized = normalizeGtinForLookup(barcode)?.takeUnless { it.length == 8 } ?: return null
         val rows = queries.matches(normalized.padStart(14, '0')).executeAsList()

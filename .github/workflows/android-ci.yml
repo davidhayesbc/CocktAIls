@@ -79,7 +79,7 @@ jobs:
         run: echo "COCKTAILS_VERSION_NAME=0.1.0-ci.${GITHUB_RUN_NUMBER}+${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Run shared-core tests, Android checks, and package APK
-        run: ./gradlew --no-daemon :shared:core:compileCommonMainKotlinMetadata :shared:core:testDebugUnitTest :apps:androidApp:compileDebugAndroidTestKotlin :apps:androidApp:lintDebug :shared:core:lintDebug :apps:androidApp:assembleDebug
+        run: ./gradlew --no-daemon :shared:core:compileCommonMainKotlinMetadata :shared:core:testDebugUnitTest :apps:androidApp:testDebugUnitTest :apps:androidApp:compileDebugAndroidTestKotlin :apps:androidApp:lintDebug :shared:core:lintDebug :apps:androidApp:assembleDebug
 
       - name: Verify native backend libraries are extracted for dynamic discovery
         run: python3 .github/scripts/verify_native_library_packaging.py apps/androidApp/build/outputs/apk/debug/androidApp-debug.apk "$ANDROID_HOME/build-tools/36.0.0/aapt"
@@ -96,7 +96,7 @@ jobs:
 
   emulator-smoke:
     name: Android offline launch and persistence smoke test
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
