@@ -47,11 +47,12 @@ internal fun UnifiedRecipeBrowser(
     starterMessage: String?,
     installStarter: () -> Unit,
     notices: () -> Unit,
-    initialFilter: CocktailsFilter,
+    query: String,
+    onQueryChanged: (String) -> Unit,
+    filter: CocktailsFilter,
+    onFilterChanged: (CocktailsFilter) -> Unit,
     recentDrinks: List<RecentDrink>,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(initialFilter) }
     val families = result?.families.orEmpty()
     val text = normalizeLabel(query)
     val visible = families.mapNotNull { family ->
@@ -84,14 +85,14 @@ internal fun UnifiedRecipeBrowser(
                 modifier = Modifier.fillMaxWidth().testTag("open-catalogue")) { Text("Connect offline catalogue") }
         }
         item(key = "search") {
-            OutlinedTextField(query, { query = it; if (it.isNotBlank() && filter == CocktailsFilter.READY) filter = CocktailsFilter.ALL },
+            OutlinedTextField(query, onQueryChanged,
                 label = { Text("Search recipes or ingredients") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("recipe-search"))
         }
         item(key = "filters") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CocktailsFilter.entries.forEach { mode ->
-                    FilterChip(selected = filter == mode, onClick = { filter = mode }, label = { Text(mode.label) })
+                    FilterChip(selected = filter == mode, onClick = { onFilterChanged(mode) }, label = { Text(mode.label) })
                 }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())

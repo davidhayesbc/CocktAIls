@@ -663,6 +663,11 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         mutableStateOf(repository.preferredMemberId()?.takeIf { preferred -> members.any { it.id == preferred } } ?: members.firstOrNull()?.id.orEmpty())
     }
     var selectedPage by rememberSaveable { mutableStateOf(Page.MAKE) }
+    // Search and choice belong to the top-level route rather than a child
+    // which disappears while the offline catalogue is loading.
+    var cocktailQuery by rememberSaveable { mutableStateOf("") }
+    var chosenCocktailFilter by rememberSaveable { mutableStateOf<CocktailsFilter?>(null) }
+
     var catalogueRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var catalogueRevision by remember { mutableStateOf(0) }
     var selectedCatalogueKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2927,7 +2932,14 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 addRecipe = { recipeToEdit = null; showAddRecipe = true }, addBottle = { openBottleIntake() },
                 stockEmpty = pantry.none { it.level != InventoryLevel.OUT } && homePantry.items.isEmpty(),
                 recentDrinks = recentDrinks,
-                initialFilter = if (catalogueIndex == null) CocktailsFilter.ALL else CocktailsFilter.READY,
+                query = cocktailQuery,
+                filter = chosenCocktailFilter ?: if (catalogueIndex == null) CocktailsFilter.ALL else CocktailsFilter.READY,
+                onQueryChanged = { query ->
+                    cocktailQuery = query
+                    if (query.isNotBlank() && (chosenCocktailFilter ?: if (catalogueIndex == null) CocktailsFilter.ALL else CocktailsFilter.READY) == CocktailsFilter.READY)
+                        chosenCocktailFilter = CocktailsFilter.ALL
+                },
+                onFilterChanged = { chosenCocktailFilter = it },
                 starterBusy = starterCollectionBusy,
                 starterMessage = starterCollectionMessage,
                 notices = {

@@ -23,13 +23,23 @@ import com.davidhayesbc.cocktails.core.data.LocalCocktailRepository
 import com.davidhayesbc.cocktails.shared.db.CocktailsDatabase
 
 class MainActivity : ComponentActivity() {
+    internal companion object {
+        // In-process debug instrumentation only. Never read an Intent, setting
+        // or untrusted path to select a production database.
+        var instrumentationDatabaseName: String? = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DetailedBottleLookupCaptureCleanupScheduler.schedule(applicationContext)
         val appInfo = packageManager.getPackageInfo(packageName, 0)
         @Suppress("DEPRECATION")
         LocalDiagnostics.initialize(filesDir, appInfo.versionName ?: "unknown", appInfo.versionCode.toLong())
-        val driver = AndroidSqliteDriver(CocktailsDatabase.Schema, this, "cocktails.db")
+        val debug = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val databaseName = instrumentationDatabaseName?.takeIf {
+            debug && it.matches(Regex("instrumentation-catalog-[a-f0-9-]{36}\\.db"))
+        } ?: "cocktails.db"
+        val driver = AndroidSqliteDriver(CocktailsDatabase.Schema, this, databaseName)
         val repository = LocalCocktailRepository(CocktailsDatabase(driver))
         repository.initialize(System.currentTimeMillis())
         val referenceReady = mutableStateOf(repository.referenceCatalogueIsAtLeast("bc-liquor-products", "2026-07", 1))

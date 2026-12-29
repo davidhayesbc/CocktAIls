@@ -145,6 +145,9 @@ class OfflineRecipeSmokeTest {
     }
 
     private fun openCocktails() {
+        composeRule.waitUntil(20_000) {
+            composeRule.onAllNodesWithTag("navigation-make").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("navigation-make").performClick()
         composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("All", substring = false))
