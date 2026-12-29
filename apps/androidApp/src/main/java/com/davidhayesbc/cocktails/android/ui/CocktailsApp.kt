@@ -4083,9 +4083,9 @@ private fun BottleIntakeFlowScreen(
                                 Card(Modifier.fillMaxWidth().testTag("bottle-review-card-" + draft.id)) {
                                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("Barcode match", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                                        val draftGtin = draft.barcode?.let(::normalizeGtinForLookup)?.padStart(14, '0')
                                         val existing = existingBottles.firstOrNull { bottle ->
-                                            draft.barcode != null && bottle.barcode != null &&
-                                                normalizeGtinForLookup(draft.barcode)?.padStart(14, '0') == normalizeGtinForLookup(bottle.barcode)?.padStart(14, '0')
+                                            draftGtin != null && draftGtin == bottle.barcode?.let(::normalizeGtinForLookup)?.padStart(14, '0')
                                         }
                                         val photo = draft.photoData ?: existing?.photoData
                                         val label = remember(photo) { photo?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
