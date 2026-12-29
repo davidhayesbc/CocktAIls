@@ -178,12 +178,12 @@ class BarUxAcceptanceTest {
 
             compose.setContent { CocktailsTheme(darkTheme = true) { CocktailsApp(repo) } }
             compose.onNodeWithTag("navigation-my_bar").performClick()
+            compose.onNodeWithTag("my-bar-scroll").performScrollToNode(hasTestTag("bottle-row-${reference.inventoryId}"))
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("Catalogue Reserve catalogue thumbnail", useUnmergedTree = true)
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription("Unmatched Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
-            compose.onNodeWithContentDescription("Personal Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithTag("my-bar-scroll").performScrollToNode(hasTestTag("bottle-row-${reference.inventoryId}"))
             compose.onNodeWithTag("bottle-row-${reference.inventoryId}").performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("Catalogue bottle image").fetchSemanticsNodes().isNotEmpty()
@@ -194,9 +194,15 @@ class BarUxAcceptanceTest {
             compose.onNodeWithTag("close-bottle-photo").performClick()
             assertEquals(null, repo.pantry(home).single { it.inventoryId == reference.inventoryId }.photoData)
             compose.onNodeWithContentDescription("Back").performClick()
+            compose.onNodeWithTag("my-bar-scroll").performScrollToNode(hasTestTag("bottle-row-${unmatched.inventoryId}"))
+            compose.onNodeWithTag("bottle-row-${unmatched.inventoryId}").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Unmatched Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithTag("bottle-row-${unmatched.inventoryId}").performClick()
             compose.onNodeWithContentDescription("Catalogue bottle image").assertDoesNotExist()
             compose.onNodeWithContentDescription("Back").performClick()
+            compose.onNodeWithTag("my-bar-scroll").performScrollToNode(hasTestTag("bottle-row-${personal.inventoryId}"))
+            compose.onNodeWithTag("bottle-row-${personal.inventoryId}").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Personal Reserve catalogue thumbnail", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithTag("bottle-row-${personal.inventoryId}").performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("Bottle label").fetchSemanticsNodes().isNotEmpty()

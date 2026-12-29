@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.davidhayesbc.cocktails.android.catalogue.*
 import com.davidhayesbc.cocktails.core.model.*
@@ -67,17 +68,10 @@ internal fun UnifiedRecipeBrowser(
         found?.let { family to it }
     }
     val listState = rememberLazyListState()
-    var awaitingInstall by rememberSaveable { mutableStateOf(false) }
     val recent = recentDrinks.filter { result?.versions?.containsKey(UnifiedCocktails.personalKey(it.recipeId.value)) == true }.take(5)
     val showRecent = query.isBlank() && filter == CocktailsFilter.ALL && recent.isNotEmpty()
-    val starterIndex = 3 + (if (stockEmpty) 1 else 0) + (if (visible.isEmpty()) 1 else visible.size) + (if (showRecent) 1 else 0)
-    LaunchedEffect(awaitingInstall, starterBusy, starterMessage, starterIndex, loading) {
-        if (awaitingInstall && !starterBusy && starterMessage != null && !loading) {
-            listState.scrollToItem(starterIndex)
-            awaitingInstall = false
-        }
-    }
-    LazyColumn(modifier.fillMaxSize().testTag("recipe-browser-scroll"), state = listState,
+    val browserStatus = if (loading) "Loading cocktails" else "${visible.size} of ${families.size} cocktails"
+    LazyColumn(modifier.fillMaxSize().testTag("recipe-browser-scroll").semantics { stateDescription = browserStatus }, state = listState,
         contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "header") {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -113,6 +107,12 @@ internal fun UnifiedRecipeBrowser(
                 }
             }
         }
+        // With no full catalogue, keep the starter controls in a fixed position
+        // above the recipes. Adding 56 recipes must not move the completion
+        // message out of view or force a jump through the entire collection.
+        if (!catalogueInstalled) item(key = "starter") {
+            StarterCollectionCard(starterBusy, starterMessage, installStarter, notices)
+        }
         if (showRecent) item(key = "recent") {
             Text("Recently made", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -141,17 +141,22 @@ internal fun UnifiedRecipeBrowser(
                 }
             }
         }
-        item(key = "starter") {
-            Card {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Offline starter collection", style = MaterialTheme.typography.titleMedium)
-                    Text("56 starter versions, including mocktails. Existing recipes and notes are kept.", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = notices, modifier = Modifier.testTag("starter-source-notices")) { Text("Source notices") }
-                    OutlinedButton(onClick = { awaitingInstall = true; installStarter() }, enabled = !starterBusy,
-                        modifier = Modifier.testTag("install-starter-collection")) { Text(if (starterBusy) "Adding…" else "Add or update starter collection") }
-                    if (!starterBusy) starterMessage?.let { Text(it, modifier = Modifier.testTag("starter-collection-message").semantics { liveRegion = LiveRegionMode.Polite }) }
-                }
-            }
+        if (catalogueInstalled) item(key = "starter") {
+            StarterCollectionCard(starterBusy, starterMessage, installStarter, notices)
+        }
+    }
+}
+
+@Composable
+private fun StarterCollectionCard(busy: Boolean, message: String?, install: () -> Unit, notices: () -> Unit) {
+    Card {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Offline starter collection", style = MaterialTheme.typography.titleMedium)
+            Text("56 starter versions, including mocktails. Existing recipes and notes are kept.", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = notices, modifier = Modifier.testTag("starter-source-notices")) { Text("Source notices") }
+            OutlinedButton(onClick = install, enabled = !busy,
+                modifier = Modifier.testTag("install-starter-collection")) { Text(if (busy) "Adding…" else "Add or update starter collection") }
+            if (!busy) message?.let { Text(it, modifier = Modifier.testTag("starter-collection-message").semantics { liveRegion = LiveRegionMode.Polite }) }
         }
     }
 }

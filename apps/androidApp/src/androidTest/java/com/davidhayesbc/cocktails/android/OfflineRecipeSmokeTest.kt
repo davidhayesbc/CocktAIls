@@ -34,7 +34,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
@@ -148,10 +147,23 @@ class OfflineRecipeSmokeTest {
     private fun openCocktails() {
         composeRule.onNodeWithTag("navigation-make").performClick()
         composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("All", substring = false))
         composeRule.onNodeWithText("All", substring = false).performClick()
+        waitForCocktailResults()
+    }
+
+    private fun waitForCocktailResults(minimumCount: Int = 0) {
+        composeRule.waitUntil(15_000) {
+            val config = composeRule.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().singleOrNull()?.config
+            val status = if (config != null && config.contains(SemanticsProperties.StateDescription))
+                config[SemanticsProperties.StateDescription] else ""
+            val count = status.substringBefore(" of ").toIntOrNull()
+            count != null && count >= minimumCount
+        }
     }
 
     private fun openCocktailCard(title: String) {
+        waitForCocktailResults(1)
         val card = SemanticsMatcher("Cocktail family card") { node ->
             node.config.contains(SemanticsProperties.TestTag) &&
                 node.config[SemanticsProperties.TestTag].let { it.startsWith("recipe-family-") && it != "recipe-family-title" }
@@ -1653,12 +1665,14 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-servings").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("recipe-servings").performTextInput("1")
         composeRule.onNodeWithText("Save").performClick()
+        waitForCocktailResults(1)
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText(title))
         composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false), useUnmergedTree = true)
             .assertIsDisplayed().assertTextEquals(title)
 
         composeRule.activityRule.scenario.recreate()
         openCocktails()
+        waitForCocktailResults(1)
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText(title))
         composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false), useUnmergedTree = true)
             .assertIsDisplayed().assertTextEquals(title)
@@ -1689,6 +1703,7 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-browser-scroll")
             .performScrollToNode(hasText("Added 56 recipes; 0 already in your collection."))
         composeRule.onNodeWithText("Added 56 recipes; 0 already in your collection.").assertIsDisplayed()
+        waitForCocktailResults(1)
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Daiquiri"))
         composeRule.onNode(hasTestTag("recipe-family-title") and hasText("Daiquiri"), useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Search recipes or ingredients"))
@@ -1701,12 +1716,14 @@ class OfflineRecipeSmokeTest {
             node.config.contains(SemanticsProperties.TestTag) &&
                 node.config[SemanticsProperties.TestTag].let { it.startsWith("recipe-family-") && it != "recipe-family-title" }
         } and hasText("Whiskey Sour", substring = false)
+        waitForCocktailResults(1)
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(whiskeySourCard)
         composeRule.onNode(whiskeySourTitle, useUnmergedTree = true).assertIsDisplayed().assertTextEquals("Whiskey Sour")
         composeRule.activityRule.scenario.recreate()
         openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("recipe-search"))
         composeRule.onNodeWithTag("recipe-search").assert(editableTextIs("Whiskey Sour")).performTextClearance()
+        waitForCocktailResults(1)
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Daiquiri"))
         composeRule.onNode(hasTestTag("recipe-family-title") and hasText("Daiquiri"), useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Add 8 starter recipes").assertDoesNotExist()
