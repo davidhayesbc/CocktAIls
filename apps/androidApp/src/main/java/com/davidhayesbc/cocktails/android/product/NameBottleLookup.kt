@@ -78,10 +78,11 @@ internal object ProductImagePreview {
         .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
-        .dns(Dns { hostname ->
-            val addresses = Dns.SYSTEM.lookup(hostname)
-            addresses.filter(::isPublicProductImageAddress).takeIf { it.isNotEmpty() }
-                ?: throw UnknownHostException("No public image address")
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                Dns.SYSTEM.lookup(hostname).filter(::isPublicProductImageAddress)
+                    .takeIf { it.isNotEmpty() }
+                    ?: throw UnknownHostException("No public image address")
         }).build()
 
     suspend fun download(url: String): ByteArray? {
