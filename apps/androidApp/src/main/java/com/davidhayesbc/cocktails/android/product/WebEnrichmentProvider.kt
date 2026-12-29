@@ -51,6 +51,7 @@ internal data class WebPageText(
     /** Parsed barcode/name pairs only; raw HTML is never retained beyond the bounded parser. */
     val structuredBottleIdentities: List<StructuredBottleIdentity> = emptyList(),
     val priorBottleEvidence: BottleDetailSuggestions? = null,
+    val productImageUrl: String? = null,
 )
 
 internal data class StructuredBottleIdentity(
@@ -243,6 +244,9 @@ internal fun parseFirecrawlPageResponse(raw: String): WebPageResult = runCatchin
             markdown = markdown,
             provider = "Firecrawl",
             structuredBottleIdentities = parseStructuredBottleIdentities(html),
+            productImageUrl = ((metadata?.get("ogImage") as? JsonPrimitive)?.contentOrNull
+                ?: (metadata?.get("og:image") as? JsonPrimitive)?.contentOrNull)
+                ?.takeIf { it.length <= 2048 }?.let(::normalizePublicHttpsUrl),
         ),
     )
 }.getOrDefault(WebPageResult.InvalidResponse)

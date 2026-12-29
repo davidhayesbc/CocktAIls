@@ -20,6 +20,40 @@ class CocktailsSchemaMigrationTest {
     )
 
     @Test
+    fun sourceEvidenceMigrationRetainsExistingFactsAndStoresWebImageHash() {
+        var directory: File? = File(System.getProperty("user.dir")!!)
+        var snapshot: File? = null
+        while (directory != null && snapshot == null) {
+            snapshot = sequenceOf(
+                File(directory, "shared/core/src/commonMain/sqldelight/databases/5.db"),
+                File(directory, "src/commonMain/sqldelight/databases/5.db"),
+            ).firstOrNull(File::isFile)
+            directory = directory.parentFile
+        }
+        val file = File.createTempFile("cocktails-source-evidence", ".db")
+        checkNotNull(snapshot).copyTo(file, overwrite = true)
+        val driver = JdbcSqliteDriver("jdbc:sqlite:${file.absolutePath}")
+        try {
+            CocktailsDatabase.Schema.migrate(driver, 5, 11)
+            driver.execute(null, "INSERT INTO ingredient VALUES ('ing', 'Gin', 'Spirit', 1)", 0) {}
+            driver.execute(null, "INSERT INTO ingredient_product(id, ingredient_id, product_name, created_at) VALUES ('product', 'ing', 'Gin', 1)", 0) {}
+            driver.execute(null, "INSERT INTO ingredient_product_source(id,product_id,retrieval_provider,extraction_provider,extraction_model,source_url,field_name,field_value,evidence_quote,created_at) VALUES ('old','product','Firecrawl','Model','fixture','https://example.com/gin','product_name','Gin','Gin',1)",0) {}
+            CocktailsDatabase.Schema.migrate(driver, 11, CocktailsDatabase.Schema.version)
+            val repo = LocalCocktailRepository(CocktailsDatabase(driver))
+            assertEquals("old", repo.productFactSources("product").single().id)
+            val photo = minimalJpegPhoto()
+            val hash = photoSha256(photo)
+            driver.execute(null, "INSERT INTO ingredient_product_source(id,product_id,retrieval_provider,extraction_provider,extraction_model,source_url,field_name,field_value,evidence_quote,created_at) VALUES ('image','product','Web','Reviewed','fixture','https://example.com/gin.jpg','photo_sha256',?, ?,2)",2) {
+                bindString(0, hash); bindString(1, "Selected image SHA-256: $hash")
+            }
+            assertEquals(setOf("product_name","photo_sha256"), repo.productFactSources("product").map { it.fieldName }.toSet())
+        } finally {
+            driver.close()
+            file.delete()
+        }
+    }
+
+    @Test
     fun migratesPopulatedVersionFiveDatabaseToCurrentSchemaWithoutLosingPantry() {
         var directory: File? = File(System.getProperty("user.dir")!!)
         var versionFive: File? = null

@@ -248,6 +248,9 @@ import com.davidhayesbc.cocktails.android.product.bottleLabelRestoreBelongsToCur
 import com.davidhayesbc.cocktails.android.product.correctedForBarcode
 import com.davidhayesbc.cocktails.android.product.bottleFieldsToPreserveOnBarcodeCorrection
 import com.davidhayesbc.cocktails.android.product.BottleLabelCropper
+import com.davidhayesbc.cocktails.android.product.ReviewedNameMatch
+import com.davidhayesbc.cocktails.android.product.reviewedNameDraft
+import com.davidhayesbc.cocktails.android.product.bottleNameSearchQuery
 import com.davidhayesbc.cocktails.android.product.stripJpegMetadata
 import com.davidhayesbc.cocktails.android.product.BottleLabelCropEditorState
 import com.davidhayesbc.cocktails.android.product.NormalizedLabelCrop
@@ -429,9 +432,13 @@ private fun readAndCompressProductPhoto(context: Context, uri: Uri): ByteArray {
         }
         output.toByteArray()
     } ?: error("Could not read the selected image.")
+    return compressProductPhoto(sourceBytes)
+}
+
+internal fun compressProductPhoto(sourceBytes: ByteArray): ByteArray {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size, bounds)
-    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "The selected file is not a supported image." }
+    require(bounds.outWidth in 1..16000 && bounds.outHeight in 1..16000) { "The selected file is not a supported image." }
     var sampleSize = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > MAX_PRODUCT_PHOTO_DIMENSION * 2) sampleSize *= 2
     val bitmap = BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size, BitmapFactory.Options().apply {
@@ -592,12 +599,15 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
     }
 
     LaunchedEffect(bottleEnrichmentQueue, context) {
-        val plan = BottleScanEnrichmentRuntime(context).plan()
-        BottleEnrichmentWorkScheduler.reconcile(
-            context = context,
-            queue = bottleEnrichmentQueue,
-            requiresNetwork = plan.openFoodFactsEnabled || plan.firecrawlEnabled,
-        )
+        // Previous versions could leave automatic barcode lookups queued. Preserve
+        // the drafts, but do not restart provider work after this upgrade.
+        bottleEnrichmentQueue.jobs().forEach { job ->
+            if (job.status in setOf(BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.RUNNING)) {
+                bottleEnrichmentQueue.finish(job.draftId, BottleEnrichmentStatus.NEEDS_ATTENTION,
+                    "NAME_REVIEW_REQUIRED", System.currentTimeMillis())
+            }
+            BottleEnrichmentWorkScheduler.cancelDraft(context, job.draftId)
+        }
         refreshPendingBottleEnrichmentJobs()
     }
 
@@ -699,6 +709,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
     var bottleIntakeCameraMessage by remember { mutableStateOf<String?>(null) }
     var labelReturnToReviewId by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewFromQueue by rememberSaveable { mutableStateOf(false) }
+    var nameLookupDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     var bottleIntakeSession by remember(repository) { mutableStateOf(repository.openBottleIntakeSession()) }
     var bottleIntakeRoute by remember(repository) {
         mutableStateOf(if (repository.openBottleIntakeSession() == null) BottleIntakeRoute.SETUP else BottleIntakeRoute.SCANNING)
@@ -713,16 +724,16 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 val ownedMatch = draft.barcode?.let(repository::localProductForBarcode)?.productId != null
                 val job = pendingBottleEnrichmentJobs[draft.id]
                 val savedSuggestions = pendingBottleEvidenceStore.read(draft.id)?.takeIf { saved ->
-                    mayRestoreBottleEvidence(job) &&
+                    saved.reviewedByName || (mayRestoreBottleEvidence(job) &&
                     saved.targetBarcode?.let { normalizeGtinForLookup(it) } == draftBarcode?.let(::normalizeGtinForLookup) &&
-                        draftBarcode != null && saved.identityEvidence?.let { sourceMentionsScannedBarcode(draftBarcode, it) } == true
+                        draftBarcode != null && saved.identityEvidence?.let { sourceMentionsScannedBarcode(draftBarcode, it) } == true)
                 }
                 val label = labelEvidence[draft.id]?.takeIf { it.belongsTo(draft) }
                 val web = savedSuggestions ?: prior?.extractedSuggestions?.takeIf { previous -> previous.facts.none { it.fromLabelPhoto } }
-                val combined = mergeLabelAndWebEvidence(web, label, draft)
+                val combined = if (web?.reviewedByName == true) web else mergeLabelAndWebEvidence(web, label, draft)
                 if (job != null || combined != null || prior?.automatedScan == true) {
                     restored[draft.id] = (prior ?: BottleWebSearchState()).copy(
-                        automatedScan = true,
+                        automatedScan = savedSuggestions?.reviewedByName != true && prior?.automatedScan != false,
                         userEditedFields = preserveEditedBottleFields(
                             prior?.userEditedFields.orEmpty(),
                             pendingBottleEvidenceStore.editedFields(draft.id) + if (ownedMatch) BottleDraftField.entries.toSet() else emptySet(),
@@ -731,17 +742,18 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                         referenceProduct = draftBarcode?.let { repository.referenceProductForBarcode(it)?.product },
                         ownedProductHasPhoto = draftBarcode?.let { repository.localProductForBarcode(it)?.hasUserPhoto } == true,
                         labelEvidenceVerified = label != null,
-                        barcodeVerifiedInPage = savedSuggestions?.targetBarcode != null || prior?.barcodeVerifiedInPage == true,
-                        barcodeVerifiedByStructuredProduct = savedSuggestions?.identityEvidence?.startsWith("Structured product fields:") == true || prior?.barcodeVerifiedByStructuredProduct == true,
+                        barcodeVerifiedInPage = savedSuggestions?.reviewedByName != true && (savedSuggestions?.targetBarcode != null || prior?.barcodeVerifiedInPage == true),
+                        barcodeVerifiedByStructuredProduct = savedSuggestions?.reviewedByName != true && (savedSuggestions?.identityEvidence?.startsWith("Structured product fields:") == true || prior?.barcodeVerifiedByStructuredProduct == true),
                         page = savedSuggestions?.let { WebPageText("Verified source", it.sourceUrl, "", it.provider) } ?: prior?.page,
                         extractedSuggestions = combined,
                         message = when {
                             label != null && label.facts.isEmpty() -> "No supported fields were read from this label. Check the photo and enter details manually, or reprocess a clearer photo."
                             label != null -> "Label text was read on this device. Check each suggestion against the photo; conflicting fields need manual review."
                             job?.resultCode == "LOCAL_MATCH_REQUIRES_VERIFICATION" -> "Local match: verify these details before adding the bottle. " + repository.localProductForBarcode(draft.barcode.orEmpty())?.referenceSource.orEmpty()
+                            savedSuggestions?.reviewedByName == true -> "Restored user-selected name match; check the bottle label."
                             savedSuggestions != null -> "Restored the verified source and suggestions for this unaccepted bottle. Review them; no provider request restarted."
-                            job?.labelCaptureRequired == true -> "Capture this bottle's label or skip the photo. Lookup runs separately while you do that."
-                            job?.status == BottleEnrichmentStatus.CAPTURE_REQUIRED -> "Capture this bottle's label or skip the photo before lookup is queued."
+                            job?.labelCaptureRequired == true -> "Choose a bottle by name, capture its label, or skip the photo."
+                            job?.status == BottleEnrichmentStatus.CAPTURE_REQUIRED -> "Choose a bottle by name, capture its label, or skip the photo."
                             job?.status == BottleEnrichmentStatus.QUEUED -> "Queued for background processing. You can keep scanning; results will wait for review."
                             job?.status == BottleEnrichmentStatus.RUNNING -> "Processing in the background. You can leave intake; results will wait for review."
                             job?.status == BottleEnrichmentStatus.PAUSED -> "This scan was interrupted. Resume only when you choose; no provider request restarted automatically."
@@ -757,12 +769,6 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
     }
 
     LaunchedEffect(showBottleIntake, bottleIntakeSession?.id) {
-        if (showBottleIntake) bottleIntakeSession?.drafts.orEmpty().forEach { draft ->
-            val job = bottleEnrichmentQueue.status(draft.id)
-            if (labelEvidenceStore.read(draft) == null && job?.status !in setOf(
-                    BottleEnrichmentStatus.PAUSED, BottleEnrichmentStatus.CANCELLED, BottleEnrichmentStatus.REVIEWED,
-                )) BottleLabelOcrScheduler.enqueue(context, draft, job?.attemptToken, OcrTrigger.INTAKE_RESTORED)
-        }
         while (showBottleIntake && bottleIntakeSession != null) {
             delay(750)
             refreshPendingBottleEnrichmentJobs()
@@ -1103,147 +1109,6 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         productLookupResult = null
     }
 
-    fun lookupProductDetails(value: String) {
-        if (!openFoodFactsEnabled || productLookupInProgress) return
-        productLookupInProgress = true
-        productLookupResult = null
-        val requestToken = productLookupRequestToken + 1
-        productLookupRequestToken = requestToken
-        coroutineScope.launch {
-            try {
-                val result = openFoodFactsClient.lookup(value, installedAppVersion.name)
-                if (lookupResultMatchesActiveRequest(value, barcodeInput, requestToken, productLookupRequestToken)) {
-                    productLookupResult = result
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (lookupResultMatchesActiveRequest(value, barcodeInput, requestToken, productLookupRequestToken)) {
-                    productLookupResult = OpenFoodFactsLookupResult.Unavailable
-                }
-            } finally {
-                productLookupInProgress = false
-            }
-        }
-    }
-
-    var triggerVerifiedPageExtraction: ((String, AutomaticBottleExtractor) -> Unit)? = null
-
-    fun searchBottleSources(draft: BottleIntakeDraft) {
-        if (!firecrawlSearchEnabled || !firecrawlKeySaved || firecrawlKeyNeedsReplacement) return
-        val terms = draft.barcode?.let(::scannedBottleSearchQuery) ?: listOfNotNull(draft.brand, draft.productName, draft.ingredientName)
-            .map(String::trim).filter(String::isNotEmpty).distinct().joinToString(" ").take(256)
-        if (terms.isNullOrBlank()) return
-        bottleWebSearchJobs.remove(draft.id)?.cancel()
-        bottleExtractionRequestTokens[draft.id] = (bottleExtractionRequestTokens[draft.id] ?: 0) + 1
-        bottleExtractionJobs.remove(draft.id)?.cancel()
-        val requestToken = (bottleWebSearchRequestTokens[draft.id] ?: 0) + 1
-        bottleWebSearchRequestTokens[draft.id] = requestToken
-        val sessionId = draft.sessionId
-        val queueJob = bottleEnrichmentQueue.begin(
-            sessionId, draft.id, BottleEnrichmentOperation.FIRECRAWL_SEARCH, nowMillis = System.currentTimeMillis(),
-        )
-        if (queueJob == null) {
-            bottleWebSearchStates = bottleWebSearchStates + (draft.id to BottleWebSearchState(message = "The local enrichment queue is full or could not be saved. Your draft is unchanged."))
-            return
-        }
-        refreshPendingBottleEnrichmentJobs()
-        val previousState = bottleWebSearchStates[draft.id] ?: BottleWebSearchState()
-        bottleWebSearchStates = bottleWebSearchStates + (draft.id to previousState.copy(searching = true, message = null))
-        bottleWebSearchJobs[draft.id] = coroutineScope.launch {
-            val result = try {
-                firecrawlSearchProvider.search(terms, 5)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                WebSearchResult.Unavailable
-            }
-            if (result is WebSearchResult.Found) bottleEnrichmentQueue.remove(queueJob.id)
-            else bottleEnrichmentQueue.pause(queueJob.id, System.currentTimeMillis())
-            refreshPendingBottleEnrichmentJobs()
-            if (bottleWebSearchRequestTokens[draft.id] == requestToken && showBottleIntake && bottleIntakeSession?.id == sessionId && bottleIntakeSession?.drafts?.any { it.id == draft.id } == true) {
-                bottleWebSearchStates = bottleWebSearchStates + (draft.id to when (result) {
-                    is WebSearchResult.Found -> previousState.copy(searching = false, hits = result.hits, message = if (result.hits.isEmpty()) "No usable sources were found. You can continue manually." else null)
-                    WebSearchResult.SetupRequired -> previousState.copy(searching = false, message = "Add a Firecrawl key and enable search in More before making requests.")
-                    WebSearchResult.AuthenticationRequired -> previousState.copy(searching = false, message = "Firecrawl did not accept this key. Replace it in More or continue manually.")
-                    WebSearchResult.InvalidQuery -> previousState.copy(searching = false, message = "This bottle does not have a valid UPC/EAN code to search.")
-                    WebSearchResult.QuotaExceeded -> previousState.copy(searching = false, message = "The Firecrawl plan quota is exhausted. No retry was made; continue manually.")
-                    WebSearchResult.RateLimited -> previousState.copy(searching = false, message = "Firecrawl is rate limiting requests. Wait before trying again.")
-                    WebSearchResult.Unavailable -> previousState.copy(searching = false, message = "Firecrawl could not be reached. The local draft is unchanged.")
-                    WebSearchResult.InvalidResponse -> previousState.copy(searching = false, message = "Firecrawl returned a response this version could not read.")
-                })
-            }
-            if (bottleWebSearchRequestTokens[draft.id] == requestToken) bottleWebSearchJobs.remove(draft.id)
-        }
-    }
-
-    fun fetchBottleSource(draft: BottleIntakeDraft, hit: WebSearchHit) {
-        if (!firecrawlSearchEnabled || !firecrawlKeySaved || firecrawlKeyNeedsReplacement) return
-        val sessionId = draft.sessionId
-        bottleWebSearchJobs.remove(draft.id)?.cancel()
-        bottleExtractionRequestTokens[draft.id] = (bottleExtractionRequestTokens[draft.id] ?: 0) + 1
-        bottleExtractionJobs.remove(draft.id)?.cancel()
-        val requestToken = (bottleWebSearchRequestTokens[draft.id] ?: 0) + 1
-        bottleWebSearchRequestTokens[draft.id] = requestToken
-        val queueJob = bottleEnrichmentQueue.begin(
-            sessionId, draft.id, BottleEnrichmentOperation.FIRECRAWL_FETCH,
-            sourceUrl = hit.url, nowMillis = System.currentTimeMillis(),
-        )
-        if (queueJob == null) {
-            bottleWebSearchStates = bottleWebSearchStates + (draft.id to (bottleWebSearchStates[draft.id] ?: BottleWebSearchState()).copy(message = "The local enrichment queue is full or could not be saved. Your draft is unchanged."))
-            return
-        }
-        refreshPendingBottleEnrichmentJobs()
-        bottleWebSearchStates = bottleWebSearchStates + (draft.id to (bottleWebSearchStates[draft.id] ?: BottleWebSearchState()).copy(fetchingUrl = hit.url, extracting = false, page = null, extractedSuggestions = null, message = null))
-        bottleWebSearchJobs[draft.id] = coroutineScope.launch {
-            val result = try {
-                firecrawlSearchProvider.fetch(hit.url)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                WebPageResult.Unavailable
-            }
-            if (result is WebPageResult.Found) bottleEnrichmentQueue.remove(queueJob.id)
-            else bottleEnrichmentQueue.pause(queueJob.id, System.currentTimeMillis())
-            refreshPendingBottleEnrichmentJobs()
-            if (bottleWebSearchRequestTokens[draft.id] == requestToken && showBottleIntake && bottleIntakeSession?.id == sessionId && bottleIntakeSession?.drafts?.any { it.id == draft.id } == true) {
-                val previous = bottleWebSearchStates[draft.id] ?: BottleWebSearchState()
-                val updated = when (result) {
-                    is WebPageResult.Found -> {
-                        val verified = draft.barcode?.let { sourceMentionsScannedBarcode(it, result.page.markdown) } == true
-                        val structured = !verified && draft.barcode?.let { structuredBottleIdentityForPage(it, result.page) } != null
-                        previous.copy(
-                            fetchingUrl = null,
-                            page = result.page,
-                            barcodeVerifiedInPage = verified || structured,
-                            barcodeVerifiedByStructuredProduct = structured,
-                            message = if (previous.automatedScan && !verified && !structured) "This source page does not show the barcode in its text or structured product data. No model extraction was run; choose another source or enter details manually." else null,
-                        )
-                    }
-                    WebPageResult.SetupRequired -> previous.copy(fetchingUrl = null, message = "Add a Firecrawl key in More before fetching a selected source.")
-                    WebPageResult.AuthenticationRequired -> previous.copy(fetchingUrl = null, message = "Firecrawl did not accept this key. Replace it in More.")
-                    WebPageResult.InvalidUrl -> previous.copy(fetchingUrl = null, message = "That source URL cannot be fetched safely.")
-                    WebPageResult.QuotaExceeded -> previous.copy(fetchingUrl = null, message = "The Firecrawl plan quota is exhausted. No retry was made.")
-                    WebPageResult.RateLimited -> previous.copy(fetchingUrl = null, message = "Firecrawl is rate limiting requests. Wait before trying again.")
-                    WebPageResult.Unavailable -> previous.copy(fetchingUrl = null, message = "Firecrawl could not fetch that page. The local draft is unchanged.")
-                    WebPageResult.InvalidResponse -> previous.copy(fetchingUrl = null, message = "Firecrawl returned page data this version could not read.")
-                }
-                bottleWebSearchStates = bottleWebSearchStates + (draft.id to updated)
-                if (result is WebPageResult.Found && previous.automatedScan && updated.barcodeVerifiedInPage) {
-                    when (automaticBottleExtractor(
-                        onDeviceEnabled = localAiEnabled && localModelFile != null,
-                        ollamaCloudEnabled = ollamaCloudEnabled && ollamaCloudKeySaved && !ollamaCloudKeyNeedsReplacement && isValidOllamaModelIdentifier(ollamaCloudModel),
-                    )) {
-                        AutomaticBottleExtractor.ON_DEVICE -> triggerVerifiedPageExtraction?.invoke(draft.id, AutomaticBottleExtractor.ON_DEVICE)
-                        AutomaticBottleExtractor.OLLAMA_CLOUD -> triggerVerifiedPageExtraction?.invoke(draft.id, AutomaticBottleExtractor.OLLAMA_CLOUD)
-                        null -> bottleWebSearchStates = bottleWebSearchStates + (draft.id to updated.copy(message = "The barcode matched this source. Enable a model provider in More to get suggestions, or review the source manually."))
-                    }
-                }
-            }
-            if (bottleWebSearchRequestTokens[draft.id] == requestToken) bottleWebSearchJobs.remove(draft.id)
-        }
-    }
-
     fun cancelBottleSourceSearch(draftId: String) {
         bottleWebSearchRequestTokens[draftId] = (bottleWebSearchRequestTokens[draftId] ?: 0) + 1
         bottleWebSearchJobs.remove(draftId)?.cancel()
@@ -1261,264 +1126,107 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         ))
     }
 
-    var resumeAutomaticScan: ((BottleIntakeDraft) -> Unit)? = null
-
-    fun resumeBottleEnrichment(draft: BottleIntakeDraft, job: BottleEnrichmentJob) {
-        if (job.status !in setOf(BottleEnrichmentStatus.PAUSED, BottleEnrichmentStatus.NEEDS_ATTENTION, BottleEnrichmentStatus.CANCELLED) ||
-            job.draftId != draft.id || job.sessionId != draft.sessionId
-        ) return
-        when (job.operation) {
-            BottleEnrichmentOperation.FIRECRAWL_SEARCH -> {
-                if (bottleWebSearchStates[draft.id]?.automatedScan == true) resumeAutomaticScan?.invoke(draft)
-                else searchBottleSources(draft)
-            }
-            BottleEnrichmentOperation.FIRECRAWL_FETCH -> {
-                val url = job.sourceUrl ?: return
-                fetchBottleSource(draft, WebSearchHit("Previously selected source", url, null))
-            }
-            BottleEnrichmentOperation.OLLAMA_EXTRACTION -> {
-                val url = job.sourceUrl ?: return
-                bottleWebSearchStates = bottleWebSearchStates + (draft.id to (bottleWebSearchStates[draft.id] ?: BottleWebSearchState()).copy(
-                    message = "The interrupted page text was not saved. The source will be fetched again, using Firecrawl quota; then choose extraction again.",
-                ))
-                fetchBottleSource(draft, WebSearchHit("Previously selected source", url, null))
-            }
-            BottleEnrichmentOperation.LOCAL_EXTRACTION -> {
-                val url = job.sourceUrl ?: return
-                bottleWebSearchStates = bottleWebSearchStates + (draft.id to (bottleWebSearchStates[draft.id] ?: BottleWebSearchState()).copy(
-                    message = "The interrupted local extraction was not saved. Re-fetch the selected source, then choose local extraction again.",
-                ))
-                fetchBottleSource(draft, WebSearchHit("Previously selected source", url, null))
+    fun clearPendingBottleCapture() {
+        invalidateBottleCaptureOperation()
+        val directory = File(context.cacheDir, "intake-labels")
+        File(directory, "intake-label-capture.jpg").delete()
+        pendingBottleLabelDraftId?.let { draftId ->
+            if (draftId.matches(Regex("[A-Za-z0-9-]{1,100}"))) {
+                directory.listFiles()?.filter { it.name.startsWith("capture-") && it.name.endsWith("-$draftId.jpg") }?.forEach(File::delete)
+                File(directory, "pending-$draftId.jpg").delete()
+                File(directory, "original-$draftId.jpg").delete()
             }
         }
     }
 
-    fun extractBottleDetails(draftId: String) {
-        if (!ollamaCloudEnabled || !ollamaCloudKeySaved || ollamaCloudKeyNeedsReplacement || !isValidOllamaModelIdentifier(ollamaCloudModel)) return
-        val page = bottleWebSearchStates[draftId]?.page ?: return
-        bottleExtractionJobs.remove(draftId)?.cancel()
-        val requestToken = (bottleExtractionRequestTokens[draftId] ?: 0) + 1
-        bottleExtractionRequestTokens[draftId] = requestToken
-        val currentDraft = bottleIntakeSession?.drafts?.firstOrNull { it.id == draftId } ?: return
-        val pageUrl = bottleWebSearchStates[draftId]?.page?.sourceUrl ?: return
-        val queueJob = bottleEnrichmentQueue.begin(
-            currentDraft.sessionId, draftId, BottleEnrichmentOperation.OLLAMA_EXTRACTION,
-            sourceUrl = pageUrl, model = ollamaCloudModel, nowMillis = System.currentTimeMillis(),
-        )
-        if (queueJob == null) {
-            bottleWebSearchStates = bottleWebSearchStates + (draftId to (bottleWebSearchStates[draftId] ?: BottleWebSearchState()).copy(message = "The local enrichment queue is full or could not be saved. Your draft is unchanged."))
-            return
+    fun finishNameReview(draft: BottleIntakeDraft, updated: BottleIntakeDraft): Boolean {
+        if (!repository.updateBottleIntakeDraft(updated)) return false
+        repository.updateBottleIntakeDrinkCategory(draft.sessionId, draft.id, updated.drinkCategory)
+        val job = bottleEnrichmentQueue.status(draft.id)
+        if (job?.status == BottleEnrichmentStatus.CAPTURE_REQUIRED) {
+            if (!bottleEnrichmentQueue.acceptCatalogueName(draft.id, System.currentTimeMillis())) {
+                repository.updateBottleIntakeDraft(draft)
+                repository.updateBottleIntakeDrinkCategory(draft.sessionId, draft.id, draft.drinkCategory)
+                return false
+            }
+        } else if (job != null) {
+            bottleEnrichmentQueue.finish(draft.id, BottleEnrichmentStatus.READY_FOR_REVIEW,
+                "USER_SELECTED_NAME", System.currentTimeMillis())
         }
+        BottleEnrichmentWorkScheduler.cancelDraft(context, draft.id)
+        if (pendingBottleLabelDraftId == draft.id) {
+            // No pending photo is replaced by an internet image.
+            clearPendingBottleCapture()
+            setPendingBottleLabelDraftId(null)
+        }
+        BottleDraftField.entries.forEach { pendingBottleEvidenceStore.markEdited(draft.id, it) }
+        activeScannedDraftId = draft.id
+        context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE)
+            .edit().putString("active_draft_id", draft.id).apply()
+        bottleIntakeSession = repository.openBottleIntakeSession()
         refreshPendingBottleEnrichmentJobs()
-        bottleWebSearchStates = bottleWebSearchStates + (draftId to (bottleWebSearchStates[draftId] ?: BottleWebSearchState()).copy(extracting = true, extractingWith = "Ollama Cloud", extractedSuggestions = null, message = null))
-        bottleExtractionJobs[draftId] = coroutineScope.launch {
-            val extracted = try {
-                val requiredBarcode = bottleWebSearchStates[draftId]?.takeIf { it.automatedScan }?.let { currentDraft.barcode }
-                ollamaCloudExtractor.extract(page, ollamaCloudModel, requiredBarcode)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                BottleDetailExtractionResult.Unavailable
-            }
-            val result = when (extracted) {
-                is BottleDetailExtractionResult.Found -> if (pendingBottleEvidenceStore.save(draftId, extracted.suggestions)) extracted else BottleDetailExtractionResult.InvalidResponse
-                else -> extracted
-            }
-            if (result is BottleDetailExtractionResult.Found) bottleEnrichmentQueue.remove(queueJob.id)
-            else bottleEnrichmentQueue.pause(queueJob.id, System.currentTimeMillis())
-            refreshPendingBottleEnrichmentJobs()
-            if (bottleExtractionRequestTokens[draftId] == requestToken && showBottleIntake && bottleIntakeSession?.drafts?.any { it.id == draftId } == true) {
-                val previous = bottleWebSearchStates[draftId] ?: BottleWebSearchState()
-                bottleWebSearchStates = bottleWebSearchStates + (draftId to when (result) {
-                    is BottleDetailExtractionResult.Found -> previous.copy(extracting = false, extractedSuggestions = result.suggestions)
-                    BottleDetailExtractionResult.SetupRequired -> previous.copy(extracting = false, message = "Add an Ollama Cloud key in More before extracting.")
-                    BottleDetailExtractionResult.InvalidModel -> previous.copy(extracting = false, message = "Enter a valid Ollama Cloud model identifier in More.")
-                    BottleDetailExtractionResult.AuthenticationRequired -> previous.copy(extracting = false, message = "Ollama Cloud did not accept this key. Replace it in More.")
-                    BottleDetailExtractionResult.QuotaOrRateLimited -> previous.copy(extracting = false, message = "Ollama Cloud reported a quota or rate limit. No retry was made.")
-                    BottleDetailExtractionResult.Unavailable -> previous.copy(extracting = false, message = "Ollama Cloud could not be reached. Your draft is unchanged.")
-                    is BottleDetailExtractionResult.Rejected -> previous.copy(extracting = false, message = "The source did not support usable suggestions. Check it manually or continue without them.")
-                    BottleDetailExtractionResult.InvalidResponse -> previous.copy(extracting = false, message = "Ollama Cloud returned suggestions without usable source evidence.")
-                    is BottleDetailExtractionResult.LocalFailure -> previous.copy(extracting = false, message = "The local model failed (${result.code.wireValue}). Your draft is unchanged.")
-                })
-            }
-            if (bottleExtractionRequestTokens[draftId] == requestToken) bottleExtractionJobs.remove(draftId)
-        }
+        bottleIntakeRoute = BottleIntakeRoute.REVIEW
+        nameLookupDraftId = null
+        return true
     }
 
-    fun extractBottleDetailsOnDevice(draftId: String) {
-        if (!localAiEnabled) return
-        val page = bottleWebSearchStates[draftId]?.page ?: return
-        val modelFile = localModelFileStore.installedModel() ?: run {
-            localModelFile = null
-            localAiEnabled = false
-            localModelMessage = "The installed model file is missing. Select it again in More."
-            return
-        }
-        bottleExtractionJobs.remove(draftId)?.cancel()
-        val requestToken = (bottleExtractionRequestTokens[draftId] ?: 0) + 1
-        bottleExtractionRequestTokens[draftId] = requestToken
-        val currentDraft = bottleIntakeSession?.drafts?.firstOrNull { it.id == draftId } ?: return
-        val queueJob = bottleEnrichmentQueue.begin(
-            currentDraft.sessionId,
-            draftId,
-            BottleEnrichmentOperation.LOCAL_EXTRACTION,
-            sourceUrl = page.sourceUrl,
-            model = LOCAL_MODEL_LABEL,
-            nowMillis = System.currentTimeMillis(),
+    fun chooseNameReference(draftId: String, match: ReferenceProductMatch): Boolean {
+        val draft = repository.openBottleIntakeSession()?.drafts?.firstOrNull { it.id == draftId } ?: return false
+        if (draft.productId != null || repository.localProductForBarcode(draft.barcode.orEmpty()) != null ||
+            (pendingBottleLabelDraftId == draftId && pendingBottleLabelPhoto != null)) return false
+        val product = match.product
+        val updated = draft.copy(
+            ingredientName = product.displayName, productName = product.displayName,
+            category = if (product.category == "Spirits") "Spirit" else product.category,
+            brand = match.suggestedBrand, quantity = product.quantity, abvPercent = product.abv?.let { "$it%" },
+            quantityEdited = true, abvPercentEdited = true,
+            drinkCategory = product.sourceClass.ifBlank { product.subcategory },
         )
-        if (queueJob == null) {
-            bottleWebSearchStates = bottleWebSearchStates + (draftId to (bottleWebSearchStates[draftId] ?: BottleWebSearchState()).copy(message = "The local enrichment queue is full or could not be saved. Your draft is unchanged."))
-            return
-        }
-        val captureVersion = installedAppVersion
-        val detailedCapture = queueJob.attemptToken?.let { attemptToken -> detailedLookupCaptureStore.claim(
-            draftId = draftId,
-            attemptToken = attemptToken,
-            barcode = currentDraft.barcode.orEmpty(),
-            appVersion = captureVersion.name,
-            appVersionCode = captureVersion.code,
-            model = LOCAL_MODEL_LABEL,
-            allowNextLookup = true,
-        ) }
-        if (detailedCapture != null) {
-            val state = bottleWebSearchStates[draftId] ?: BottleWebSearchState()
-            val selectedIndex = state.hits.indexOfFirst { normalizePublicHttpsUrl(it.url) == normalizePublicHttpsUrl(page.sourceUrl) }
-                .takeIf { it >= 0 }
-            detailedCapture.recordSearchSelection(
-                state.hits,
-                selectedIndex,
-                if (selectedIndex != null) "SELECTED_EXACT_MATCH" else "SELECTED_FALLBACK",
-            )
-            val identityResolution = currentDraft.barcode?.let { resolveStructuredBottleIdentityForPage(it, page) }
-            detailedCapture.recordFetchedPage(
-                0,
-                page.sourceUrl,
-                page.title,
-                when {
-                    identityResolution?.identity != null -> "STRUCTURED_PRODUCT_MATCH"
-                    state.barcodeVerifiedInPage -> "VERIFIED"
-                    else -> "MISSING"
-                },
-                page.structuredBottleIdentities,
-                identityResolution?.status,
-            )
-        }
-        refreshPendingBottleEnrichmentJobs()
-        bottleWebSearchStates = bottleWebSearchStates + (draftId to (bottleWebSearchStates[draftId] ?: BottleWebSearchState()).copy(
-            extracting = true,
-            extractingWith = "On-device Qwen3",
-            extractedSuggestions = null,
-            message = "Running the selected page through the local model. Source text stays on this phone.",
+        if (!finishNameReview(draft, updated)) return false
+        pendingBottleEvidenceStore.remove(draftId)
+        BottleDraftField.entries.forEach { pendingBottleEvidenceStore.markEdited(draftId, it) }
+        bottleWebSearchStates = bottleWebSearchStates + (draftId to BottleWebSearchState(
+            userEditedFields = BottleDraftField.entries.toSet(),
+            message = "Selected by name, not verified by barcode. Check the size, strength and label before accepting."
         ))
-        bottleExtractionJobs[draftId] = coroutineScope.launch {
-            val extracted = try {
-                val runner = LazyLlamaCppLocalInferenceRunner(context)
-                val requiredBarcode = bottleWebSearchStates[draftId]?.takeIf { it.automatedScan }?.let { currentDraft.barcode }
-                BottleEnrichmentSerialGate.processWide.withSlot {
-                    LocalBottleDetailExtractor({ modelFile.absolutePath }, runner)
-                        .extractWithDetailedCapture(page, LOCAL_MODEL_LABEL, requiredBarcode, detailedCapture)
-                }
-            } catch (cancelled: CancellationException) {
-                detailedCapture?.finish("CANCELLED")
-                throw cancelled
-            } catch (_: Exception) {
-                BottleDetailExtractionResult.LocalFailure(LocalInferenceFailureCode.INFERENCE_FAILED)
-            }
-            val result = when (extracted) {
-                is BottleDetailExtractionResult.Found -> if (pendingBottleEvidenceStore.save(draftId, extracted.suggestions)) extracted else BottleDetailExtractionResult.InvalidResponse
-                else -> extracted
-            }
-            detailedCapture?.finish(if (result is BottleDetailExtractionResult.Found) "COMPLETE" else "FAILED")
-            if (result is BottleDetailExtractionResult.Found) bottleEnrichmentQueue.remove(queueJob.id)
-            else bottleEnrichmentQueue.pause(queueJob.id, System.currentTimeMillis())
-            refreshPendingBottleEnrichmentJobs()
-            if (bottleExtractionRequestTokens[draftId] == requestToken && showBottleIntake && bottleIntakeSession?.drafts?.any { it.id == draftId } == true) {
-                val previous = bottleWebSearchStates[draftId] ?: BottleWebSearchState()
-                bottleWebSearchStates = bottleWebSearchStates + (draftId to when (result) {
-                    is BottleDetailExtractionResult.Found -> previous.copy(extracting = false, extractedSuggestions = result.suggestions)
-                    BottleDetailExtractionResult.SetupRequired -> previous.copy(extracting = false, message = "Install the reviewed Qwen3 model file from More before local extraction.")
-                    BottleDetailExtractionResult.InvalidModel -> previous.copy(extracting = false, message = "The selected on-device model is not supported.")
-                    BottleDetailExtractionResult.AuthenticationRequired -> previous.copy(extracting = false, message = "Unexpected authentication response from the on-device model.")
-                    BottleDetailExtractionResult.QuotaOrRateLimited -> previous.copy(extracting = false, message = "The on-device model is busy. Try again later.")
-                    BottleDetailExtractionResult.Unavailable -> previous.copy(extracting = false, message = "On-device extraction did not finish. Your draft is unchanged; check free memory and try again.")
-                    is BottleDetailExtractionResult.Rejected -> previous.copy(extracting = false, message = "The source did not support usable suggestions. Check it manually or continue without them.")
-                    BottleDetailExtractionResult.InvalidResponse -> previous.copy(extracting = false, message = "The model returned no suggestions with usable source evidence.")
-                    is BottleDetailExtractionResult.LocalFailure -> previous.copy(extracting = false, message = "On-device extraction failed (${result.code.wireValue}). Your draft is unchanged; check the lookup report for stage details.")
-                })
-            }
-            if (bottleExtractionRequestTokens[draftId] == requestToken) bottleExtractionJobs.remove(draftId)
-        }
+        return true
     }
 
-    triggerVerifiedPageExtraction = { draftId, provider ->
-        when (provider) {
-            AutomaticBottleExtractor.ON_DEVICE -> extractBottleDetailsOnDevice(draftId)
-            AutomaticBottleExtractor.OLLAMA_CLOUD -> extractBottleDetails(draftId)
-        }
-    }
-
-    fun startScannedBottleEnrichment(draft: BottleIntakeDraft, localMatch: Boolean, reprocess: Boolean = false) {
-        if (normalizeGtinForLookup(draft.barcode.orEmpty()) == null) return
-        val existingJob = bottleEnrichmentQueue.status(draft.id)
-        if (existingJob?.status == BottleEnrichmentStatus.RUNNING ||
-            (reprocess && existingJob?.status in setOf(BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.CAPTURE_REQUIRED))) return
-        if (!reprocess && existingJob?.status in setOf(BottleEnrichmentStatus.READY_FOR_REVIEW, BottleEnrichmentStatus.REVIEWED)) return
-        val runtime = BottleScanEnrichmentRuntime(context)
-        val plan = runtime.plan()
-        val enqueue = if (reprocess) bottleEnrichmentQueue::reprocessIfIdle else bottleEnrichmentQueue::enqueue
-        val queued = enqueue(
-            draft.sessionId,
-            draft.id,
-            System.currentTimeMillis(),
-            SystemClock.elapsedRealtime(),
-            runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull(),
+    fun chooseWebName(draftId: String, selected: ReviewedNameMatch): Boolean {
+        val draft = repository.openBottleIntakeSession()?.drafts?.firstOrNull { it.id == draftId } ?: return false
+        if (draft.productId != null || repository.localProductForBarcode(draft.barcode.orEmpty()) != null ||
+            (pendingBottleLabelDraftId == draftId && pendingBottleLabelPhoto != null)) return false
+        val updated = reviewedNameDraft(draft, selected)
+        val accepted = selected.suggestions.copy(
+            facts = selected.suggestions.facts.filter { it.field in selected.fields },
+            reviewedByName = true,
+            reviewedImageUrl = selected.imageUrl?.takeIf { draft.photoData == null && updated.photoData != null },
+            reviewedImageSha256 = updated.photoSha256?.takeIf { selected.imageUrl != null && draft.photoData == null },
         )
-        if (queued == null) {
-            if (reprocess && bottleEnrichmentQueue.status(draft.id)?.status in setOf(
-                    BottleEnrichmentStatus.QUEUED, BottleEnrichmentStatus.RUNNING, BottleEnrichmentStatus.CAPTURE_REQUIRED)) {
-                refreshPendingBottleEnrichmentJobs()
-                return
-            }
-            bottleWebSearchStates = bottleWebSearchStates + (draft.id to (bottleWebSearchStates[draft.id] ?: BottleWebSearchState(automatedScan = true)).copy(
-                automatedScan = true,
-                message = "The local enrichment queue could not be saved. The bottle draft is safe; retry lookup when ready.",
-            ))
-            refreshPendingBottleEnrichmentJobs()
-            return
+        val previousEvidence = pendingBottleEvidenceStore.read(draftId)
+        val previousEdited = pendingBottleEvidenceStore.editedFields(draftId)
+        if (!pendingBottleEvidenceStore.save(draftId, accepted)) return false
+        if (!finishNameReview(draft, updated)) {
+            pendingBottleEvidenceStore.remove(draftId)
+            previousEvidence?.let { pendingBottleEvidenceStore.save(draftId, it) }
+            previousEdited.forEach { pendingBottleEvidenceStore.markEdited(draftId, it) }
+            return false
         }
-        LocalDiagnostics.clearBottleLookupForDraft(draft.id)
-        BottleLabelOcrScheduler.enqueue(context, draft, queued.attemptToken, OcrTrigger.LOOKUP_QUEUED)
-        val previous = bottleWebSearchStates[draft.id] ?: BottleWebSearchState(automatedScan = true)
-        val resetState = if (reprocess) BottleWebSearchState(userEditedFields = previous.userEditedFields) else previous
-        val scheduled = BottleEnrichmentWorkScheduler.enqueue(
-            context = context,
-            sessionId = draft.sessionId,
-            draftId = draft.id,
-            attemptToken = queued.attemptToken,
-            requiresNetwork = plan.openFoodFactsEnabled || plan.firecrawlEnabled,
-            replaceExisting = existingJob != null,
-        )
-        bottleWebSearchStates = bottleWebSearchStates + (draft.id to resetState.copy(
-            automatedScan = true,
-            localMatch = localMatch,
-            searching = false,
-            fetchingUrl = null,
-            extracting = false,
-            automaticStage = null,
-            userEditedFields = preserveEditedBottleFields(
-                previous.userEditedFields,
-                pendingBottleEvidenceStore.editedFields(draft.id),
-            ),
-            message = if (scheduled) {
-                "Queued for background processing. Results will wait here for your review; interrupted requests are not restarted automatically."
-            } else {
-                "The bottle draft is safe, but background work could not be scheduled. Try the lookup again while intake is open."
-            },
+        bottleWebSearchStates = bottleWebSearchStates + (draftId to BottleWebSearchState(
+            userEditedFields = BottleDraftField.entries.toSet(),
+            extractedSuggestions = accepted,
+            message = "Name-based web match. Verify the market, bottle size and strength against your label."
         ))
-        if (!scheduled) {
-            bottleEnrichmentQueue.finish(draft.id, BottleEnrichmentStatus.NEEDS_ATTENTION, "WORK_SCHEDULE_FAILED", System.currentTimeMillis())
-        }
-        refreshPendingBottleEnrichmentJobs()
+        return true
+    }
+
+    fun openNameReview(draft: BottleIntakeDraft) {
+        // Never turn a barcode miss, old retry, or photo into a provider request.
+        activeScannedDraftId = draft.id
+        bottleIntakeRoute = BottleIntakeRoute.REVIEW
+        context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE)
+            .edit().putString("active_draft_id", draft.id).apply()
+        nameLookupDraftId = draft.id
     }
 
     fun completeBottleLabelStep(draftId: String, photo: ByteArray?): Boolean {
@@ -1558,18 +1266,17 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         }
         bottleIntakeSession = repository.openBottleIntakeSession()
         refreshPendingBottleEnrichmentJobs()
-        bottleIntakeSession?.drafts?.firstOrNull { it.id == draftId }?.let { saved ->
-            if (queueJob?.status == BottleEnrichmentStatus.CAPTURE_REQUIRED) {
-                startScannedBottleEnrichment(saved, localMatch = false)
-            }
-            if (photoWasSaved) BottleLabelOcrScheduler.enqueue(context, saved, bottleEnrichmentQueue.status(draftId)?.attemptToken, OcrTrigger.PHOTO_SAVED)
+        if (queueJob?.labelCaptureRequired == true) {
+            bottleEnrichmentQueue.finish(draftId, BottleEnrichmentStatus.NEEDS_ATTENTION,
+                "NAME_REVIEW_REQUIRED", System.currentTimeMillis())
+            refreshPendingBottleEnrichmentJobs()
         }
         val lookupState = bottleEnrichmentQueue.status(draftId)?.status
         val lookupMessage = when (lookupState) {
             BottleEnrichmentStatus.RUNNING -> "Lookup is continuing while you scan."
             BottleEnrichmentStatus.QUEUED -> "Lookup is queued while another bottle is processed."
             BottleEnrichmentStatus.READY_FOR_REVIEW -> "Suggestions are ready for review."
-            BottleEnrichmentStatus.NEEDS_ATTENTION -> "Lookup needs attention; review the bottle or retry when ready."
+            BottleEnrichmentStatus.NEEDS_ATTENTION -> "Review the bottle or find it by name."
             BottleEnrichmentStatus.PAUSED -> "Lookup is paused; resume it when ready."
             BottleEnrichmentStatus.CANCELLED -> "Lookup was canceled; resume it when ready."
             else -> "Lookup status is saved for this bottle."
@@ -1657,10 +1364,6 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
     }
 
     finishScannedBottleLabel = ::completeBottleLabelStep
-
-    resumeAutomaticScan = { draft ->
-        startScannedBottleEnrichment(draft, localMatch = repository.localProductForBarcode(draft.barcode.orEmpty()) != null)
-    }
 
     fun saveOllamaCloudSettings(apiKey: String, model: String): Boolean {
         val cleanedModel = model.trim()
@@ -2107,19 +1810,6 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         }
     }
 
-    fun clearPendingBottleCapture() {
-        invalidateBottleCaptureOperation()
-        val directory = File(context.cacheDir, "intake-labels")
-        File(directory, "intake-label-capture.jpg").delete()
-        pendingBottleLabelDraftId?.let { draftId ->
-            if (draftId.matches(Regex("[A-Za-z0-9-]{1,100}"))) {
-                directory.listFiles()?.filter { it.name.startsWith("capture-") && it.name.endsWith("-$draftId.jpg") }?.forEach(File::delete)
-                File(directory, "pending-$draftId.jpg").delete()
-                File(directory, "original-$draftId.jpg").delete()
-            }
-        }
-    }
-
     LaunchedEffect(shopDestinationId) {
         shopPantry = shopDestinationId?.let(repository::pantry).orEmpty()
     }
@@ -2470,17 +2160,15 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 pendingEnrichmentJobs = pendingBottleEnrichmentJobs,
                 ollamaCloudEnabled = ollamaCloudEnabled && ollamaCloudKeySaved && !ollamaCloudKeyNeedsReplacement && isValidOllamaModelIdentifier(ollamaCloudModel),
                 localAiEnabled = localAiEnabled && localModelFile != null,
-                onSearchDraft = ::searchBottleSources,
-                onFetchDraftSource = ::fetchBottleSource,
-                onExtractDraftDetails = ::extractBottleDetails,
-                onExtractDraftDetailsOnDevice = ::extractBottleDetailsOnDevice,
+                onSearchDraft = ::openNameReview,
+                onFetchDraftSource = { _, _ -> },
+                onExtractDraftDetails = {},
+                onExtractDraftDetailsOnDevice = {},
                 onReprocessDraft = { draft ->
                     val current = repository.openBottleIntakeSession()?.drafts?.firstOrNull { it.id == draft.id }
-                    if (current != null) startScannedBottleEnrichment(current,
-                        localMatch = repository.localProductForBarcode(current.barcode.orEmpty()) != null,
-                        reprocess = true)
+                    if (current != null) openNameReview(current)
                 },
-                onResumeEnrichment = ::resumeBottleEnrichment,
+                onResumeEnrichment = { draft, _ -> openNameReview(draft) },
                 onCancelDraftSearch = ::cancelBottleSourceSearch,
                 onCaptureLabel = {
                     if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startLabelCamera()
@@ -2524,9 +2212,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                             File(File(context.cacheDir, "intake-labels"), "intake-label-capture.jpg").delete()
                             bottleLabelCaptureMessage = null
                             bottleIntakeSession = repository.openBottleIntakeSession()
-                            bottleIntakeSession?.drafts?.firstOrNull { it.id == draft.id }?.let { saved ->
-                                BottleLabelOcrScheduler.enqueue(context, saved, bottleEnrichmentQueue.status(saved.id)?.attemptToken, OcrTrigger.PHOTO_SAVED)
-                            }
+
                         } else {
                             bottleLabelCaptureMessage = "The label photo could not be attached. It is still available here; try again or discard it."
                         }
@@ -2536,41 +2222,8 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                 referenceImageGeneration = referenceImageGeneration,
                 findReferenceImage = repository::referenceImageForBarcode,
                 onSearchReference = repository::searchReferenceProducts,
-                onChooseReference = choose@{ draftId, match ->
-                    val draft = bottleIntakeSession?.drafts?.firstOrNull { it.id == draftId } ?: return@choose false
-                    if (pendingBottleLabelDraftId != draftId || draft.ingredientName != "Unidentified bottle" ||
-                        bottleEnrichmentQueue.status(draftId)?.status != BottleEnrichmentStatus.CAPTURE_REQUIRED ||
-                        File(File(context.cacheDir, "intake-labels"), "pending-$draftId.jpg").exists()) return@choose false
-                    val product = match.product
-                    val updated = draft.copy(
-                        ingredientName = product.displayName, productName = product.displayName,
-                        category = if (product.category == "Spirits") "Spirit" else product.category,
-                        brand = match.suggestedBrand, quantity = product.quantity, abvPercent = product.abv?.let { "$it%" },
-                        quantityEdited = true, abvPercentEdited = true,
-                        drinkCategory = product.sourceClass.ifBlank { product.subcategory },
-                    )
-                    if (!repository.updateBottleIntakeDraft(updated)) return@choose false
-                    repository.updateBottleIntakeDrinkCategory(draft.sessionId, draft.id, updated.drinkCategory)
-                    if (!bottleEnrichmentQueue.acceptCatalogueName(draftId, System.currentTimeMillis())) {
-                        repository.updateBottleIntakeDraft(draft)
-                        repository.updateBottleIntakeDrinkCategory(draft.sessionId, draft.id, draft.drinkCategory)
-                        bottleIntakeSession = repository.openBottleIntakeSession()
-                        return@choose false
-                    }
-                    BottleDraftField.entries.forEach { pendingBottleEvidenceStore.markEdited(draftId, it) }
-                    clearPendingBottleCapture()
-                    setPendingBottleLabelDraftId(null)
-                    activeScannedDraftId = draftId
-                    context.getSharedPreferences("cocktails_local_scan_review", Context.MODE_PRIVATE).edit().putString("active_draft_id", draftId).apply()
-                    bottleWebSearchStates = bottleWebSearchStates + (draftId to BottleWebSearchState(
-                        userEditedFields = BottleDraftField.entries.toSet(),
-                        message = "Selected by name, not verified by barcode. Check the size, strength and label before accepting."
-                    ))
-                    bottleIntakeSession = repository.openBottleIntakeSession()
-                    refreshPendingBottleEnrichmentJobs()
-                    bottleIntakeRoute = BottleIntakeRoute.REVIEW
-                    true
-                },
+                onChooseReference = { draftId, match -> chooseNameReference(draftId, match) },
+                onFindName = { draft -> nameLookupDraftId = draft.id },
                 onScan = ::beginBottleBarcodeScan,
                 onPauseQueue = {
                     showBottleScanner = false
@@ -2654,7 +2307,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                     )
                     if (created != null) {
                         bottleIntakeSession = repository.openBottleIntakeSession()
-                        BottleLabelOcrScheduler.enqueue(context, created, null, OcrTrigger.MANUAL_DRAFT_CREATED)
+
                     }
                     created != null
                 },
@@ -3283,11 +2936,11 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
             localProductMatch = localProductMatch,
             productLookupResult = productLookupResult,
             productLookupInProgress = productLookupInProgress,
-            onlineLookupEnabled = openFoodFactsEnabled,
+            onlineLookupEnabled = false,
             productPhotoBytes = selectedProductPhoto,
             productPhotoMessage = productPhotoMessage,
             onBarcodeChanged = { setBarcodeInput(it); barcodePermissionMessage = null },
-            onLookupProduct = ::lookupProductDetails,
+            onLookupProduct = {},
             onScanBarcode = ::beginBarcodeScan,
             onPickPhoto = { productPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onRemovePhoto = { selectedProductPhoto = null; productPhotoMessage = null },
@@ -3326,6 +2979,32 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         )
     }
 
+
+    val nameDraft = bottleIntakeSession?.drafts?.firstOrNull { it.id == nameLookupDraftId }
+    if (showBottleIntake && nameDraft != null) {
+        NameBottleLookupDialog(
+            draft = nameDraft,
+            localSearch = repository::searchReferenceProducts,
+            searchProvider = firecrawlSearchProvider.takeIf { firecrawlSearchEnabled && firecrawlKeySaved && !firecrawlKeyNeedsReplacement },
+            pageProvider = firecrawlSearchProvider.takeIf { firecrawlSearchEnabled && firecrawlKeySaved && !firecrawlKeyNeedsReplacement },
+            extract = { page ->
+                when {
+                    ollamaCloudEnabled && ollamaCloudKeySaved && !ollamaCloudKeyNeedsReplacement && isValidOllamaModelIdentifier(ollamaCloudModel) ->
+                        ollamaCloudExtractor.extract(page, ollamaCloudModel, null)
+                    localAiEnabled && localModelFile != null -> BottleEnrichmentSerialGate.processWide.withSlot {
+                        LocalBottleDetailExtractor({ localModelFile?.absolutePath }, LazyLlamaCppLocalInferenceRunner(context))
+                            .extract(page, LOCAL_MODEL_LABEL, null)
+                    }
+                    else -> BottleDetailExtractionResult.SetupRequired
+                }
+            },
+            modelAvailable = (ollamaCloudEnabled && ollamaCloudKeySaved && !ollamaCloudKeyNeedsReplacement && isValidOllamaModelIdentifier(ollamaCloudModel)) ||
+                (localAiEnabled && localModelFile != null),
+            onChooseLocal = { chooseNameReference(nameDraft.id, it) },
+            onChooseWeb = { chooseWebName(nameDraft.id, it) },
+            onDismiss = { nameLookupDraftId = null },
+        )
+    }
 
     if (showBottleScanner && bottleIntakeSession != null) {
         BarcodeScannerDialog(
@@ -3397,7 +3076,7 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
                             automatedScan = true,
                             localMatch = local != null,
                             message = if (captureQueued) {
-                                "Search the offline catalogue by name, capture a label or skip it. Enabled online lookups wait until you complete this choice."
+                                "Find the bottle by name, take a label photo or skip it. No web lookup starts automatically."
                             } else {
                                 "The bottle was saved locally, but its capture step could not be queued. You can enter details manually."
                             },
@@ -3688,6 +3367,7 @@ internal fun BottleIntakeScreen(
     findReferenceImage: (String) -> ReferenceProductMatch? = { null },
     onSearchReference: (String) -> List<ReferenceProductMatch> = { emptyList() },
     onChooseReference: (String, ReferenceProductMatch) -> Boolean = { _, _ -> false },
+    onFindName: ((BottleIntakeDraft) -> Unit)? = null,
     onAcceptAndScanNext: (String) -> BottleIntakeCommitResult,
     onAddManual: (String, String, String?, String?, String?, InventoryLevel, ByteArray?, String) -> Boolean,
     onRemove: (BottleIntakeDraft) -> Unit,
@@ -3752,6 +3432,7 @@ internal fun BottleIntakeScreen(
         findReferenceImage = findReferenceImage,
         onSearchReference = onSearchReference,
         onChooseReference = onChooseReference,
+        onFindName = onFindName,
         onReviewBottle = onReviewBottle,
         onAcceptAndScanNext = onAcceptAndScanNext,
         onAddManual = onAddManual,
@@ -3821,6 +3502,7 @@ private fun BottleIntakeFlowScreen(
     findReferenceImage: (String) -> ReferenceProductMatch?,
     onSearchReference: (String) -> List<ReferenceProductMatch>,
     onChooseReference: (String, ReferenceProductMatch) -> Boolean,
+    onFindName: ((BottleIntakeDraft) -> Unit)?,
     onReviewBottle: (String) -> Unit,
     onAcceptAndScanNext: (String) -> BottleIntakeCommitResult,
     onAddManual: (String, String, String?, String?, String?, InventoryLevel, ByteArray?, String) -> Boolean,
@@ -3987,11 +3669,11 @@ private fun BottleIntakeFlowScreen(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Web search + AI", style = MaterialTheme.typography.titleMedium)
-                                Text("Background", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text("Optional web lookup", style = MaterialTheme.typography.titleMedium)
+                                Text("By name", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Text(
-                                "Only enabled lookup providers receive a lookup request. Label photos stay on this phone.",
+                                "Search the catalogue first. Web lookup runs only when you request it. Label photos stay on this phone.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -4031,7 +3713,7 @@ private fun BottleIntakeFlowScreen(
                         Text("Try the offline catalogue first, or capture a label.", style = MaterialTheme.typography.bodyMedium)
                     if (draft.ingredientName == "Unidentified bottle" && capturePhoto == null) {
                         var lookupOpen by rememberSaveable(draft.id) { mutableStateOf(false) }
-                        OutlinedButton(onClick = { lookupOpen = true }, modifier = Modifier.fillMaxWidth().testTag("search-reference-by-name")) { Text("Search catalogue by name") }
+                        OutlinedButton(onClick = { if (onFindName != null) onFindName(draft) else lookupOpen = true }, modifier = Modifier.fillMaxWidth().testTag("search-reference-by-name")) { Text("Find bottle by name") }
                         if (lookupOpen) ReferenceNameDialog(
                             search = onSearchReference,
                             select = { match -> onChooseReference(draft.id, match).also { if (it) lookupOpen = false } },
@@ -4082,7 +3764,7 @@ private fun BottleIntakeFlowScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("${ready.size} ready · $runningCount looking up · $pendingCount waiting", style = MaterialTheme.typography.bodyMedium)
-                Text("Scan a barcode, then take a label photo or skip it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Scan a barcode, find the bottle by name if needed, or take a photo.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (ready.isNotEmpty() || needsHelp.isNotEmpty()) {
                     Button(onClick = { onReviewBottle((ready.firstOrNull() ?: needsHelp.first()).id) }, modifier = Modifier.fillMaxWidth().testTag("review-ready-bottles")) { Text("Review ready") }
                 }
@@ -4138,7 +3820,18 @@ private fun BottleIntakeFlowScreen(
                                         TextButton(onClick = { deleteDraftId = draft.id }) { Text("Discard this scan") }
                                     }
                                 }
-                            } else BottleReviewCard(
+                            } else {
+                                if (onFindName != null && !webState.localMatch) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { onFindName(draft) }, modifier = Modifier.weight(1f).testTag("review-search-by-name")) {
+                                            Text("Find by name")
+                                        }
+                                        if (draft.photoData == null) OutlinedButton(onClick = { onCaptureBottleLabel(draft.id) }, modifier = Modifier.weight(1f)) {
+                                            Text("Add label photo")
+                                        }
+                                    }
+                                }
+                                BottleReviewCard(
                                 draft = draft,
                                 homes = homes,
                                 onUpdate = onUpdate,
@@ -4159,7 +3852,9 @@ private fun BottleIntakeFlowScreen(
                                 onExtractDetailsOnDevice = { onExtractDraftDetailsOnDevice(draft.id) },
                                 onResumeEnrichment = { onResumeEnrichment(draft, it) },
                                 onCancelSearch = { onCancelDraftSearch(draft.id) },
+                                nameLookupOnly = onFindName != null,
                             )
+                            }
                         }
                         error?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error) }
                         Column(
@@ -4222,7 +3917,7 @@ private fun BottleIntakeFlowScreen(
                         text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Web · ${providerOutcomeLabel(job, web = true)}", modifier = Modifier.testTag("queue-web-outcome-${draft.id}"))
                             Text("AI · ${providerOutcomeLabel(job, web = false)}", modifier = Modifier.testTag("queue-ai-outcome-${draft.id}"))
-                            Text("Reprocess uses the saved barcode and enabled providers; it keeps your photo and edits.", style = MaterialTheme.typography.bodySmall)
+                            Text("Find a bottle by name to review catalogue or optional web results. Your photo and edits remain safe.", style = MaterialTheme.typography.bodySmall)
                         } },
                         confirmButton = { TextButton(onClick = { showLookup = false }) { Text("Close") } },
                     )
@@ -4256,7 +3951,7 @@ private fun BottleIntakeFlowScreen(
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                     DropdownMenuItem(text = { Text("Lookup details") }, onClick = { menu = false; showLookup = true },
                                         modifier = Modifier.testTag("queue-lookup-details-${draft.id}"))
-                                    DropdownMenuItem(text = { Text(if (lookupActive) "Lookup in progress" else "Reprocess") },
+                                    DropdownMenuItem(text = { Text(if (lookupActive) "Lookup in progress" else "Find by name") },
                                         onClick = { menu = false; onReprocessDraft(draft) },
                                         enabled = !lookupActive && normalizeGtinForLookup(draft.barcode.orEmpty()) != null,
                                         modifier = Modifier.testTag("reprocess-queue-bottle-${draft.id}"))
@@ -4589,6 +4284,7 @@ private fun BottleReviewCard(
     onExtractDetailsOnDevice: () -> Unit,
     onResumeEnrichment: (BottleEnrichmentJob) -> Unit,
     onCancelSearch: () -> Unit,
+    nameLookupOnly: Boolean = false,
 ) {
     var name by remember(draft.id, draft.barcode) { mutableStateOf(draft.ingredientName) }
     var category by remember(draft.id, draft.drinkCategory) { mutableStateOf(draft.drinkCategory) }
@@ -4702,7 +4398,7 @@ private fun BottleReviewCard(
         )
     }
     val statusText = when (pendingEnrichmentJob?.status) {
-        BottleEnrichmentStatus.CAPTURE_REQUIRED -> "Label photo needed"
+        BottleEnrichmentStatus.CAPTURE_REQUIRED -> "Find bottle or add photo"
         BottleEnrichmentStatus.QUEUED -> "Lookup queued"
         BottleEnrichmentStatus.RUNNING -> "Lookup running in background"
         BottleEnrichmentStatus.PAUSED -> "Lookup paused"
@@ -4888,6 +4584,7 @@ private fun BottleReviewCard(
                                 OpenFoodFactsLookupResult.InvalidResponse -> Text("Open Food Facts returned data this app could not validate.")
                             }
                         }
+                        if (!nameLookupOnly) {
                         if (!webSearchEnabled) Text("Web search is off or not configured. Continue manually or enable it in Settings.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedButton(
@@ -4904,10 +4601,11 @@ private fun BottleReviewCard(
                                 Text(if (job.status == BottleEnrichmentStatus.PAUSED && job.operation == BottleEnrichmentOperation.FIRECRAWL_SEARCH) "Resume lookup" else "Retry lookup")
                             }
                         }
+                        }
                         webSearchState.message?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("review-evidence-message-${draft.id}"))
                         }
-                        webSearchState.hits.forEach { hit ->
+                        if (!nameLookupOnly) webSearchState.hits.forEach { hit ->
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(hit.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(hit.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -4915,7 +4613,7 @@ private fun BottleReviewCard(
                                 OutlinedButton(onClick = { onFetchSource(hit) }, enabled = webSearchState.fetchingUrl == null) { Text("Fetch this source") }
                             }
                         }
-                        webSearchState.page?.let { page ->
+                        if (!nameLookupOnly) webSearchState.page?.let { page ->
                             Text(page.title ?: "Selected source", style = MaterialTheme.typography.titleSmall)
                             Text(page.sourceUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                             Text(
@@ -4955,7 +4653,7 @@ private fun BottleReviewCard(
                                 Text("${fact.field.label}: ${fact.value}", style = MaterialTheme.typography.bodyMedium)
                                 Text("${if (fact.fromLabelPhoto) "Label photo · on device" else fact.origin?.retrievalProvider ?: "Web evidence"}: “${fact.quote}”", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 fact.origin?.let { Text(it.sourceUrl, style = MaterialTheme.typography.bodySmall) }
-                                if (!webSearchState.automatedScan && canApplyManualSuggestions) {
+                                if (!nameLookupOnly && !webSearchState.automatedScan && canApplyManualSuggestions) {
                                     TextButton(
                                         onClick = {
                                             when (fact.field) {
@@ -5001,7 +4699,7 @@ private fun BottleReviewCard(
                                     ) { Text("Use ${fact.field.label.lowercase()} suggestion") }
                                 }
                             }
-                            if (!webSearchState.automatedScan && !canApplyManualSuggestions && suggestions.facts.isNotEmpty()) {
+                            if (!nameLookupOnly && !webSearchState.automatedScan && !canApplyManualSuggestions && suggestions.facts.isNotEmpty()) {
                                 Text("These suggestions are not linked to this bottle’s barcode. Copy a value manually only if you can verify the product.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -6529,13 +6227,7 @@ private fun HouseholdScreen(
             onDisable = onDisableDetailedCapture,
         )
         SettingsSection("Lookup providers")
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("Open Food Facts barcode lookup", style = MaterialTheme.typography.titleSmall)
-                Text("When enabled, each scanned barcode is checked automatically. Sends only the code plus normal network metadata. Off by default.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = openFoodFactsEnabled, onCheckedChange = onOpenFoodFactsEnabledChanged, modifier = Modifier.testTag("online-product-lookup-toggle").semantics { contentDescription = "Open Food Facts barcode lookup" })
-        }
+        Text("Barcodes are checked only against your offline catalogue and saved bottles.", style = MaterialTheme.typography.bodySmall)
         Text("Web search · Firecrawl", style = MaterialTheme.typography.titleSmall)
         Text(
             when {
@@ -6548,17 +6240,17 @@ private fun HouseholdScreen(
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Allow automatic Firecrawl search", style = MaterialTheme.typography.titleSmall)
-                Text("When enabled, a user-started bottle scan searches its exact barcode and checks up to three result pages. Each page fetch uses your plan quota.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Allow optional name-based web search", style = MaterialTheme.typography.titleSmall)
+                Text("Only runs when you tap Search web by name. A selected product page uses your plan quota.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(
                 checked = firecrawlSearchEnabled,
                 enabled = firecrawlKeySaved && !firecrawlKeyNeedsReplacement,
                 onCheckedChange = onFirecrawlEnabledChanged,
-                modifier = Modifier.testTag("firecrawl-search-toggle").semantics { contentDescription = "Automatic Firecrawl search" },
+                modifier = Modifier.testTag("firecrawl-search-toggle").semantics { contentDescription = "Optional name-based web search" },
             )
         }
-        Text("A scanned lookup sends the barcode in its search query and may fetch up to three result URLs, along with normal network metadata. Manual searches send the entered bottle name and brand. No home, pantry list, member name, or photo is sent. Search results and page text stay temporary during review and are not added to shared backups.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Search sends the name you enter, not a scanned barcode. A selected product page can be read for text suggestions and an optional source image. No home, pantry list, member name or label photo is sent.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Search credentials are sent only to the fixed Firecrawl HTTPS API. The app does not store or use a shared project key.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             OutlinedButton(onClick = onConfigureFirecrawl, modifier = Modifier.testTag("configure-firecrawl-key")) { Text(if (firecrawlKeySaved) "Replace Firecrawl key" else "Add Firecrawl key") }
@@ -6587,7 +6279,7 @@ private fun HouseholdScreen(
                 modifier = Modifier.testTag("ollama-cloud-extraction-toggle").semantics { contentDescription = "Automatic Ollama Cloud extraction" },
             )
         }
-        Text("After a scanned barcode is found in the fetched page, Ollama Cloud receives up to 24,000 characters of that page after links, URLs and control characters are removed, plus your chosen model identifier and normal network metadata. Page text may still contain personal details. The app does not send home, pantry, member, photo, or recipe data. Model output must include exact source quotes; suggestions can fill draft fields, but do not change bottles already in My Bar.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("When you choose a name-search result for AI suggestions, Ollama Cloud receives up to 24,000 characters of that page after links, URLs and control characters are removed, plus your chosen model identifier and normal network metadata. Page text may still contain personal details. The app does not send home, pantry, member, photo, or recipe data. Model output must include exact source quotes; suggestions can fill draft fields, but do not change bottles already in My Bar.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Ollama Cloud's chat API does not support constrained JSON output. The app asks for JSON, validates it and rejects unsupported claims; this is not a guarantee of complete or correct extraction.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             OutlinedButton(onClick = onConfigureOllamaCloud, modifier = Modifier.testTag("configure-ollama-cloud")) { Text(if (ollamaCloudKeySaved) "Replace key / model" else "Add key / model") }
@@ -6602,7 +6294,7 @@ private fun HouseholdScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text("Model weights: Qwen3-0.6B-GGUF · Apache-2.0. Native runtime: llama.cpp · MIT. Qwen extracts text. Bundled ML Kit reads label photos on this device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("When enabled, an exact-barcode-matched page is automatically processed by this phone's local model. Page text stays on-device. Output is not constrained JSON and is rejected unless exact source evidence passes validation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("When enabled, your selected name-search result can be processed by this phone's text model. Page text stays on-device. Output is not constrained JSON and is rejected unless exact source evidence passes validation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("Allow on-device model suggestions", style = MaterialTheme.typography.titleSmall)
@@ -6653,7 +6345,7 @@ private fun FirecrawlCredentialDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("The key is encrypted with this phone's Android Keystore. It is sent only in the Authorization header to api.firecrawl.dev and is never included in household backups or diagnostics.")
-                Text("Saving the key does not enable searches. Turn on Allow automatic Firecrawl search separately. Scans search by barcode and may fetch up to three result pages to verify a match; each page fetch uses your Firecrawl plan quota. The app will not upgrade your plan or enable paid top-ups.", style = MaterialTheme.typography.bodySmall)
+                Text("Saving the key does not enable searches. Turn on Allow optional name-based web search separately. Searches only run when you explicitly request a name lookup. Each selected page uses your Firecrawl plan quota. The app will not upgrade your plan or enable paid top-ups.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it; error = null },

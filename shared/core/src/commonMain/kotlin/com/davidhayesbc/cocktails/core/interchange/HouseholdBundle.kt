@@ -377,8 +377,9 @@ object BundleValidator {
                 source.extractionModel.isBlank() || source.extractionModel.length > 128
             ) errors += "Product source ${source.id} has invalid provider metadata."
             if (!isSafeProductSourceUrl(source.sourceUrl)) errors += "Product source ${source.id} must use a public HTTPS source URL."
-            if (source.fieldName !in setOf("product_name", "brand", "quantity", "abv_percent") ||
+            if (source.fieldName !in setOf("product_name", "brand", "quantity", "abv_percent", "photo_sha256") ||
                 source.fieldValue.isBlank() || source.fieldValue.length > 120 ||
+                (source.fieldName == "photo_sha256" && !source.fieldValue.matches(Regex("[0-9a-f]{64}"))) ||
                 source.evidenceQuote.isBlank() || source.evidenceQuote.length > 320 ||
                 !source.evidenceQuote.contains(source.fieldValue, ignoreCase = true)
             ) errors += "Product source ${source.id} has invalid field evidence."

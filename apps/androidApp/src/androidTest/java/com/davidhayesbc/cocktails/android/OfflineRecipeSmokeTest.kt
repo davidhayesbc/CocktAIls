@@ -1613,9 +1613,8 @@ class OfflineRecipeSmokeTest {
 
             composeRule.onNodeWithTag("navigation-more").performClick()
             composeRule.onNodeWithTag("advanced-settings").performScrollTo().performClick()
-        composeRule.onNodeWithTag("household-scroll").performScrollToNode(hasTestTag("online-product-lookup-toggle"))
-            val lookupToggle = composeRule.onNodeWithTag("online-product-lookup-toggle")
-            if (lookupToggle.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != ToggleableState.On) lookupToggle.performClick()
+            composeRule.onAllNodesWithTag("online-product-lookup-toggle").assertCountEquals(0)
+            composeRule.onNodeWithTag("household-scroll").performScrollToNode(hasTestTag("firecrawl-search-toggle"))
             composeRule.onNodeWithTag("navigation-my_bar").performClick()
             composeRule.onAllNodesWithText("＋ Add one").assertCountEquals(0)
             composeRule.onNodeWithTag("start-bottle-intake").performClick()
