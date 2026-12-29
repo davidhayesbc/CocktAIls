@@ -153,12 +153,20 @@ class OfflineRecipeSmokeTest {
     }
 
     private fun waitForCocktailResults(minimumCount: Int = 0) {
-        composeRule.waitUntil(15_000) {
-            val config = composeRule.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().singleOrNull()?.config
-            val status = if (config != null && config.contains(SemanticsProperties.StateDescription))
-                config[SemanticsProperties.StateDescription] else ""
-            val count = status.substringBefore(" of ").toIntOrNull()
-            count != null && count >= minimumCount
+        var lastStatus = ""
+        try {
+            composeRule.waitUntil(15_000) {
+                val nodes = composeRule.onAllNodesWithTag("recipe-browser-scroll", useUnmergedTree = true).fetchSemanticsNodes()
+                val statuses = nodes.map { node ->
+                    if (node.config.contains(SemanticsProperties.StateDescription))
+                        node.config[SemanticsProperties.StateDescription] else "(no state description)"
+                }
+                lastStatus = statuses.joinToString()
+                statuses.any { status -> status.substringBefore(" of ").toIntOrNull()?.let { it >= minimumCount } == true }
+            }
+        } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
+            composeRule.onRoot(useUnmergedTree = true).printToLog("CocktailBrowserTimeout")
+            throw AssertionError("Expected at least $minimumCount settled cocktails; last browser status: $lastStatus", timeout)
         }
     }
 

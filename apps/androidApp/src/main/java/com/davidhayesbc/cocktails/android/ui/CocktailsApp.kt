@@ -998,16 +998,32 @@ fun CocktailsApp(repository: LocalCocktailRepository) {
         HomePantry(context.applicationContext, selectedLocationId)
     }
     val familyLinks = remember(overlayRevision) { overlay.links() }
-    val unified by produceState<UnifiedCocktails?>(null, catalogueIndex, catalogueLoading, selectedLocationId, pantry, recipes, homePantry, familyLinks) {
-        value = null
-        if (!catalogueLoading) {
-            val index = catalogueIndex
+    val indexForMatching = catalogueIndex
+    val unified = when {
+        catalogueLoading -> null
+        // The personal-only collection is small and does not need the catalogue
+        // worker. Derive it immediately from the current repository snapshots,
+        // including after Activity recreation or an edit, with no stale/empty
+        // intermediate list.
+        indexForMatching == null -> remember(recipes, pantry, selectedLocationId) {
+            UnifiedCocktails(null, recipes, pantry, emptySet(), emptyMap())
+        }
+        else -> {
             val inputRecipes = recipes
             val inputPantry = pantry
-            val local = homePantry
+            val items = homePantry.items
+            val choices = homePantry.choices()
             val links = familyLinks
-            value = withContext(Dispatchers.Default) {
-                UnifiedCocktails(index, inputRecipes, inputPantry, local.items, local.choices(), links)
+            // Each input change gets its own state, so a completed calculation
+            // for another home or before a stock change cannot appear current.
+            val input = remember(indexForMatching, inputRecipes, inputPantry, items, choices, links, selectedLocationId) { Any() }
+            key(input) {
+                val result by produceState<UnifiedCocktails?>(null) {
+                    value = withContext(Dispatchers.Default) {
+                        UnifiedCocktails(indexForMatching, inputRecipes, inputPantry, items, choices, links)
+                    }
+                }
+                result
             }
         }
     }
