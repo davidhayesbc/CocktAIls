@@ -58,6 +58,10 @@ internal class BottleIndex(
         }
     }
 
+    /** Exact, unambiguous canonical name/alias only. Never infer from a partial title. */
+    fun ingredientForLabel(label: String): String? =
+        styles[normalizeLabel(label)]?.singleOrNull()
+
     fun resolve(entries: List<PantryEntry>, saved: Map<String, String>): List<BottleResult> =
         entries.filterNot { it.level == InventoryLevel.OUT }.map { entry ->
             val title = entry.productName?.takeIf { it.isNotBlank() } ?: entry.name

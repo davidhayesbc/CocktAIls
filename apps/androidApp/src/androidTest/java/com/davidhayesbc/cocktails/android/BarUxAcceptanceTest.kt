@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -50,6 +51,8 @@ class BarUxAcceptanceTest {
     private lateinit var home: String
 
     @Before fun setup() {
+        InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("cocktails_intake_setup", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         driver = AndroidSqliteDriver(CocktailsDatabase.Schema, InstrumentationRegistry.getInstrumentation().targetContext, null)
         repo = LocalCocktailRepository(CocktailsDatabase(driver))
         repo.initialize(1_000)
@@ -213,7 +216,8 @@ class BarUxAcceptanceTest {
                 }
             }
         }
-        compose.onNodeWithTag("make-scroll").performScrollToNode(hasTestTag("make-add-first-bottle"))
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("make-add-first-bottle"))
         compose.onNodeWithTag("make-add-first-bottle").assertIsDisplayed().performClick()
         compose.onNodeWithTag("intake-manual-start").assertIsDisplayed()
     }

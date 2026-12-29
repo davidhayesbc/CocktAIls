@@ -195,7 +195,12 @@ internal class BottleEnrichmentQueue(private val storage: BottleEnrichmentQueueS
     fun prepareScannedDraft(sessionId: String, draftId: String, localMatch: Boolean, nowMillis: Long): BottleEnrichmentJob? = synchronized(PROCESS_QUEUE_LOCK) {
         val existing = status(draftId)
         if (existing != null) return@synchronized existing.takeIf { it.sessionId == sessionId }
-        if (!localMatch) return@synchronized requireLabel(sessionId, draftId, nowMillis)
+        // The user first chooses an offline name search, label photo, or skip.
+        // No provider work or attempt token exists until capture/skip is explicitly completed.
+        if (!localMatch) return@synchronized putState(
+            sessionId, draftId, BottleEnrichmentOperation.FIRECRAWL_SEARCH,
+            BottleEnrichmentStatus.CAPTURE_REQUIRED, labelCaptureRequired = true, nowMillis = nowMillis,
+        )
         if (!isSafeJobMetadata(sessionId, draftId, BottleEnrichmentOperation.FIRECRAWL_SEARCH, null, null)) return@synchronized null
         val job = BottleEnrichmentJob(
             id = UUID.randomUUID().toString(), sessionId = sessionId, draftId = draftId,
@@ -258,6 +263,18 @@ internal class BottleEnrichmentQueue(private val storage: BottleEnrichmentQueueS
                 labelCaptureRequired = false,
                 updatedAtMillis = nowMillis,
             ) else job
+        })
+    }
+
+    /** A user-picked name candidate is manual verification, never barcode evidence or provider work. */
+    fun acceptCatalogueName(draftId: String, nowMillis: Long): Boolean = synchronized(PROCESS_QUEUE_LOCK) {
+        val current = jobs()
+        val job = current.firstOrNull { it.draftId == draftId && it.status == BottleEnrichmentStatus.CAPTURE_REQUIRED } ?: return@synchronized false
+        write(current.map {
+            if (it.id == job.id) it.copy(status = BottleEnrichmentStatus.READY_FOR_REVIEW,
+                resultCode = "USER_SELECTED_CATALOGUE_NAME", labelCaptureRequired = false, updatedAtMillis = nowMillis,
+                attemptToken = null, webOutcome = BottleProviderOutcome.SKIPPED_DETERMINISTIC,
+                aiOutcome = BottleProviderOutcome.SKIPPED_DETERMINISTIC) else it
         })
     }
 

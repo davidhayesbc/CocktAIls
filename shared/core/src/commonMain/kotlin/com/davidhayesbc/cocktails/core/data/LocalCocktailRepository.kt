@@ -999,6 +999,8 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             )
         }
 
+    fun searchReferenceProducts(query: String): List<ReferenceProductMatch> = ReferenceProductStore(database).searchNames(query)
+
     fun referenceProductForBarcode(barcode: String): ReferenceProductMatch? = ReferenceProductStore(database).lookup(barcode)
 
     fun referenceImageForBarcode(barcode: String): ReferenceProductMatch? = ReferenceProductStore(database).lookupImage(barcode)

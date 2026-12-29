@@ -140,6 +140,26 @@ class OfflineRecipeSmokeTest {
     @get:Rule(order = 2)
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun firstUseOnboardingFixture() {
+        InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("cocktails_intake_setup", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    private fun openCocktails() {
+        composeRule.onNodeWithTag("navigation-make").performClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("recipe-browser-scroll").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("All", substring = false).performClick()
+    }
+
+    private fun openCocktailCard(title: String) {
+        val card = SemanticsMatcher("Cocktail family card") { node ->
+            node.config.contains(SemanticsProperties.TestTag) &&
+                node.config[SemanticsProperties.TestTag].let { it.startsWith("recipe-family-") && it != "recipe-family-title" }
+        } and hasText(title, substring = false)
+        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(card)
+        composeRule.onNode(card).performClick()
+    }
+
     @Test
     fun morePageExposesScopedBarExportWithoutEnteringAnImportOrBackupFlow() {
         composeRule.onNodeWithTag("navigation-more").performClick()
@@ -179,6 +199,7 @@ class OfflineRecipeSmokeTest {
     @Test
     fun onDeviceModelControlsAreHonestWhenNoWeightsAreInstalled() {
         composeRule.onNodeWithTag("navigation-more").performClick()
+        composeRule.onNodeWithTag("advanced-settings").performScrollTo().performClick()
         composeRule.onNodeWithTag("household-scroll").performScrollToNode(hasText("On-device model · Qwen3 0.6B Q8"))
         composeRule.onNodeWithText("On-device model · Qwen3 0.6B Q8").assertIsDisplayed()
         composeRule.onNodeWithTag("local-ai-toggle").assertIsNotEnabled()
@@ -1065,6 +1086,7 @@ class OfflineRecipeSmokeTest {
                 openBottleIntake()
                 composeRule.onNodeWithTag("bottle-intake-route-title").assertTextEquals("Review bottle")
                 composeRule.onNodeWithTag("bottle-review-card-${draft.id}").assertExists()
+                if (composeRule.onAllNodesWithTag("edit-verified-bottle").fetchSemanticsNodes().isNotEmpty()) composeRule.onNodeWithTag("edit-verified-bottle").performClick()
                 assertEquals(ready, queue.status(draft.id))
                 keepBottleIntakeForLater()
             }
@@ -1567,7 +1589,8 @@ class OfflineRecipeSmokeTest {
             )
 
             composeRule.onNodeWithTag("navigation-more").performClick()
-            composeRule.onNodeWithTag("household-scroll").performScrollToNode(hasTestTag("online-product-lookup-toggle"))
+            composeRule.onNodeWithTag("advanced-settings").performScrollTo().performClick()
+        composeRule.onNodeWithTag("household-scroll").performScrollToNode(hasTestTag("online-product-lookup-toggle"))
             val lookupToggle = composeRule.onNodeWithTag("online-product-lookup-toggle")
             if (lookupToggle.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != ToggleableState.On) lookupToggle.performClick()
             composeRule.onNodeWithTag("navigation-my_bar").performClick()
@@ -1621,7 +1644,7 @@ class OfflineRecipeSmokeTest {
     @Test
     fun canCreateRecipeOfflineAndFindItAfterActivityRecreation() {
         val title = "Offline CI Martini"
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithText("＋ Add recipe").performClick()
         composeRule.onNodeWithTag("recipe-title").performTextInput(title)
         composeRule.onNodeWithTag("recipe-ingredient-name-0").performScrollTo().performTextInput("Gin")
@@ -1635,7 +1658,7 @@ class OfflineRecipeSmokeTest {
             .assertIsDisplayed().assertTextEquals(title)
 
         composeRule.activityRule.scenario.recreate()
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText(title))
         composeRule.onNode(hasTestTag("recipe-family-title") and hasText(title, substring = false), useUnmergedTree = true)
             .assertIsDisplayed().assertTextEquals(title)
@@ -1655,7 +1678,7 @@ class OfflineRecipeSmokeTest {
 
     @Test
     fun bundledCatalogLoadsOfflineAndStaysInstalledAfterActivityRecreation() {
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Add or update starter collection"))
         composeRule.onNodeWithText("Add or update starter collection").assertIsDisplayed().performClick()
         // Wait for the completed install, then scroll to explicitly tagged result rows.
@@ -1681,7 +1704,7 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(whiskeySourCard)
         composeRule.onNode(whiskeySourTitle, useUnmergedTree = true).assertIsDisplayed().assertTextEquals("Whiskey Sour")
         composeRule.activityRule.scenario.recreate()
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("recipe-search"))
         composeRule.onNodeWithTag("recipe-search").assert(editableTextIs("Whiskey Sour")).performTextClearance()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Daiquiri"))
@@ -1692,7 +1715,7 @@ class OfflineRecipeSmokeTest {
 
     @Test
     fun combinedStarterCollectionInstallsWithNoticesAndPersistsOffline() {
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("starter-source-notices"))
         composeRule.onNodeWithTag("starter-source-notices").performClick()
         composeRule.onNodeWithText("Starter collection · source notices").assertIsDisplayed()
@@ -1705,7 +1728,7 @@ class OfflineRecipeSmokeTest {
         }
         composeRule.onNodeWithTag("install-starter-collection").assertIsEnabled()
         composeRule.activityRule.scenario.recreate()
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasTestTag("install-starter-collection"))
         composeRule.onNodeWithTag("install-starter-collection").assertIsEnabled().performClick()
         composeRule.waitUntil(timeoutMillis = 15_000) {
@@ -1716,8 +1739,7 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithText("Added 0 recipes; 56 already in your collection.").assertIsDisplayed()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Search recipes or ingredients"))
         composeRule.onNodeWithText("Search recipes or ingredients").performTextInput("Shirley Temple")
-        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Open recipe", substring = true))
-        composeRule.onNodeWithText("Open recipe", substring = true).performClick()
+        openCocktailCard("Shirley Temple")
         composeRule.onNodeWithText("Unscaled quantities · amounts are shown as entered").assertExists()
         composeRule.onNodeWithTag("recipe-actions").performClick()
         composeRule.onNodeWithText("Duplicate").performClick()
@@ -1725,11 +1747,10 @@ class OfflineRecipeSmokeTest {
         composeRule.onNodeWithText("Unscaled quantities · amounts are shown as entered").assertExists()
         composeRule.onNodeWithText("Servings").assertDoesNotExist()
         composeRule.activityRule.scenario.recreate()
-        composeRule.onNodeWithTag("navigation-recipes").performClick()
+        openCocktails()
         composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Search recipes or ingredients"))
         composeRule.onNodeWithTag("recipe-search").performTextReplacement("Shirley Temple (copy)")
-        composeRule.onNodeWithTag("recipe-browser-scroll").performScrollToNode(hasText("Open recipe", substring = true))
-        composeRule.onNodeWithText("Open recipe", substring = true).performClick()
+        openCocktailCard("Shirley Temple (copy)")
         composeRule.onNodeWithText("Unscaled quantities · amounts are shown as entered").assertExists()
         composeRule.onNodeWithText("Servings").assertDoesNotExist()
     }

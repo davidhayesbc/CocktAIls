@@ -1,10 +1,11 @@
 package com.davidhayesbc.cocktails.android.catalogue
 
-internal data class Pour(val label: String, val amount: String, val note: String, val optional: Boolean, val choices: List<String>)
+internal data class Pour(val label: String, val amount: String, val note: String, val optional: Boolean, val choices: List<String>,
+    val quantity: Double? = null, val maxQuantity: Double? = null, val unit: String = "")
 internal data class Formula(
     val id: String, val family: String, val title: String, val source: String, val origin: String,
     val instructions: String, val glass: String, val garnish: String, val score: Int,
-    val citation: String, val review: String, val pours: List<Pour>,
+    val citation: String, val review: String, val pours: List<Pour>, val servings: Double? = null,
 ) {
     val search = normalizeLabel(title + " " + pours.joinToString(" ") { it.label })
 }
@@ -22,7 +23,7 @@ internal data class Step(val prep: Preparation, val inputs: List<Offer>)
 internal data class MatchedPour(val pour: Pour, val offer: Offer)
 internal data class Drink(val formula: Formula, val lines: List<MatchedPour>) {
     private val required = lines.filterNot { it.pour.optional }
-    val missing = required.filter { it.offer.kind == Fit.MISSING }
+    val missing = required.filter { it.offer.kind == Fit.MISSING }.distinctBy { it.pour.choices.toSet() }
     val steps = required.flatMap { it.offer.steps }.distinctBy { it.prep.id }
     val swaps = required.count { it.offer.kind == Fit.SWAP }
     val equivalents = required.count { it.offer.kind == Fit.EQUIVALENT } +
@@ -46,12 +47,21 @@ internal class RecipeIndex(
     val notices: String,
 ) {
     // Direct stock, equivalent, preparation, substitution. Never chain substitutions or use browse ancestry.
-    fun match(stock: Set<String>): List<List<Drink>> {
+    fun match(stock: Set<String>): List<List<Drink>> =
+        evaluate(stock, formulas).groupBy { it.formula.family }.values.map { it.sortedWith(drinkRank) }
+            .sortedWith(compareBy({ it.first().missing.size }, { it.first().formula.title.lowercase() }))
+
+    // Household requirements can use exact local IDs where no catalogue identity exists.
+    // Only explicitly supplied local stock receives self-coverage.
+    fun evaluate(stock: Set<String>, recipes: List<Formula>, localStock: Set<String> = emptySet()): List<Drink> {
         val direct = mutableMapOf<String, MutableList<Offer>>()
         stock.sorted().forEach { id ->
             coverage[id].orEmpty().forEach { (target, distance) ->
                 direct.getOrPut(target) { mutableListOf() }.add(Offer(Fit.EXACT, id, distance))
             }
+        }
+        localStock.forEach { id ->
+            direct.getOrPut(id) { mutableListOf() }.add(Offer(Fit.EXACT, id))
         }
         val relaxed = alternatives.groupBy { it.required }
         val order = compareBy<Offer>({ it.kind }, { it.distance }, { it.held })
@@ -79,9 +89,7 @@ internal class RecipeIndex(
             val steps = inputs.flatMap { it.steps }.distinctBy { it.prep.id } + Step(prep, inputs)
             return Offer(Fit.PREPARE, id, steps = steps).also { plans[id] = it }
         }
-        val rank = compareBy<Drink>({ it.missing.size }, { it.swaps }, { it.steps.size }, { it.equivalents },
-            { -it.formula.score }, { it.formula.id })
-        return formulas.map { formula ->
+        return recipes.map { formula ->
             Drink(formula, formula.pours.map { pour ->
                 val offer = pour.choices.mapNotNull { id ->
                     val found = best(id, formula.family)
@@ -89,7 +97,8 @@ internal class RecipeIndex(
                 }.minWithOrNull(order)
                 MatchedPour(pour, offer ?: Offer(Fit.MISSING, ""))
             })
-        }.groupBy { it.formula.family }.values.map { it.sortedWith(rank) }
-            .sortedWith(compareBy({ it.first().missing.size }, { it.first().formula.title.lowercase() }))
+        }
     }
 }
+
+internal val drinkRank = compareBy<Drink>({ it.missing.size }, { it.swaps }, { it.steps.size }, { it.equivalents }, { -it.formula.score }, { it.formula.id })

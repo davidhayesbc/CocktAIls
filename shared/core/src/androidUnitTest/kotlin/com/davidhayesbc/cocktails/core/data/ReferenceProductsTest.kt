@@ -173,6 +173,22 @@ class ReferenceProductsTest {
         }
     }
 
+    @Test fun offlineNameSearchIsCandidateOnlyAndDoesNotChangeHouseholdOrBarcode() {
+        val (driver, db) = database()
+        try {
+            val repo = LocalCocktailRepository(db).also { it.initialize(1) }
+            repo.installReferenceProducts(text)
+            val before = repo.exportHouseholdBundle(2)
+            assertTrue(repo.searchReferenceProducts("au").isEmpty())
+            val candidates = repo.searchReferenceProducts("Auchentoshan - Three Wood")
+            assertTrue(candidates.any { it.product.name == "AUCHENTOSHAN - THREE WOOD" })
+            assertTrue(candidates.all { it.product.lookupEligible })
+            assertTrue(candidates.size <= 40)
+            assertEquals(before, repo.exportHouseholdBundle(2))
+            assertNull(repo.localProductForBarcode("036000291452"))
+        } finally { driver.close() }
+    }
+
     @Test fun shortCodesPackagingCollisionsAndInvalidDigitsCannotMatch() {
         val (_, db) = database(); val store = ReferenceProductStore(db); store.install(text)
         assertEquals("00003105474011", recoverNumericCatalogueGtin("3105474011"))
