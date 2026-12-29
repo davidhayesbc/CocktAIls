@@ -81,3 +81,6 @@ Show likely recipe-family/variant matches as suggestions with reasons. The user 
 ## Assistant request
 
 The assistant is reachable from Make and recipe creation, with the active location preselected. Show the selected provider (local or named cloud provider) and a concise preview of the data being sent before the first cloud request. Suggestions are drafts; save only after review.
+
+### Catalogue-first name fallback (current)
+Barcode → exact local match → verify / Add & scan next. Unknown barcode → Find bottle by name (offline catalogue) → optional explicit Search web by name → select a specific product page → source-backed text suggestions → choose matching details and optionally permission-confirmed source image → review / save. Taking or skipping a label photo never invokes web search or AI. Details remain local until the user chooses to save; personal label photos win over web images.

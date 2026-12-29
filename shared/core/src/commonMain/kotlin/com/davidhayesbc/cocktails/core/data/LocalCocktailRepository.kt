@@ -1476,8 +1476,9 @@ class LocalCocktailRepository(private val database: CocktailsDatabase) {
             source.sourceUrl.length in 9..2048 && source.sourceUrl.startsWith("https://", ignoreCase = true) &&
             source.sourceUrl.substringAfter("https://").substringBefore('/').isNotBlank() &&
             '@' !in source.sourceUrl.substringAfter("https://").substringBefore('/') &&
-            source.fieldName in setOf("product_name", "brand", "quantity", "abv_percent") &&
+            source.fieldName in setOf("product_name", "brand", "quantity", "abv_percent", "photo_sha256") &&
             source.fieldValue.isNotBlank() && source.fieldValue.length <= 120 &&
+            (source.fieldName != "photo_sha256" || source.fieldValue.matches(Regex("[0-9a-f]{64}"))) &&
             source.evidenceQuote.isNotBlank() && source.evidenceQuote.length <= 320 &&
             source.evidenceQuote.contains(source.fieldValue, ignoreCase = true) &&
             (source.licenseName == null || source.licenseName.length <= 120)

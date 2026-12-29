@@ -573,12 +573,15 @@ internal fun acceptedProductSourcesForBottle(
     draft: BottleIntakeDraft,
     suggestions: BottleDetailSuggestions?,
 ): List<ProductFactSourceDraft> {
-    val scanned = draft.barcode?.let(::normalizeGtinForLookup) ?: return emptyList()
-    if (suggestions == null || suggestions.targetBarcode?.let(::normalizeGtinForLookup) != scanned ||
-        suggestions.identityEvidence?.let { sourceMentionsScannedBarcode(draft.barcode.orEmpty(), it) } != true
-    ) return emptyList()
+    if (suggestions == null) return emptyList()
+    if (!suggestions.reviewedByName) {
+        val scanned = draft.barcode?.let(::normalizeGtinForLookup) ?: return emptyList()
+        if (suggestions.targetBarcode?.let(::normalizeGtinForLookup) != scanned ||
+            suggestions.identityEvidence?.let { sourceMentionsScannedBarcode(draft.barcode.orEmpty(), it) } != true
+        ) return emptyList()
+    }
 
-    return suggestions.facts.mapNotNull { fact ->
+    val values = suggestions.facts.mapNotNull { fact ->
         // Label quotes are private local photo evidence, never attributed to a web URL/exported.
         if (fact.fromLabelPhoto) return@mapNotNull null
         val presentedValue = when (fact.field) {
@@ -595,14 +598,24 @@ internal fun acceptedProductSourcesForBottle(
         } ?: return@mapNotNull null
         ProductFactSourceDraft(
             retrievalProvider = fact.origin?.retrievalProvider ?: suggestions.retrievalProvider,
-            extractionProvider = fact.origin?.provider ?: suggestions.provider,
+            extractionProvider = if (suggestions.reviewedByName) "User-reviewed name match" else fact.origin?.provider ?: suggestions.provider,
             extractionModel = fact.origin?.model ?: suggestions.model,
             sourceUrl = fact.origin?.sourceUrl ?: suggestions.sourceUrl,
             fieldName = fact.field.wireValue,
             fieldValue = acceptedValue,
             evidenceQuote = fact.quote,
-        )
+        ).takeIf { !suggestions.reviewedByName || it.evidenceQuote.contains(it.fieldValue, ignoreCase = true) }
     }
+    val photoHash = draft.photoSha256
+    val image = if (suggestions.reviewedByName &&
+        photoHash != null && photoHash == suggestions.reviewedImageSha256 &&
+        suggestions.reviewedImageUrl != null) ProductFactSourceDraft(
+        retrievalProvider = "User-selected web image", extractionProvider = "User-reviewed name match",
+        extractionModel = "Image selected from product page", sourceUrl = suggestions.reviewedImageUrl,
+        fieldName = "photo_sha256", fieldValue = photoHash,
+        evidenceQuote = "User-selected image SHA-256: ${draft.photoSha256}",
+    ) else null
+    return values + listOfNotNull(image)
 }
 
 private fun sourceBarcodeCandidates(text: String): Sequence<String> =

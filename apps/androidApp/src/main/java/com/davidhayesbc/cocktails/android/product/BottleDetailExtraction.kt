@@ -69,6 +69,10 @@ internal data class BottleDetailSuggestions(
     val retrievalProvider: String = "Unknown",
     val fieldRejections: List<BottleFactRejection> = emptyList(),
     val extractionMethod: BottleExtractionMethod = BottleExtractionMethod.MODEL,
+    // This flag is set only by the explicit name-matching review, never by the model.
+    val reviewedByName: Boolean = false,
+    val reviewedImageUrl: String? = null,
+    val reviewedImageSha256: String? = null,
 )
 
 internal enum class BottleExtractionRejectionReason(val debugCode: String) {

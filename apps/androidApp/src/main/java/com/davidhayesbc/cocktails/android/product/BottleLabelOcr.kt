@@ -204,7 +204,7 @@ internal class BottleLabelOcrWorker(context: Context, parameters: WorkerParamete
                     update { it.copy(labelAiWaitMs = (System.nanoTime() - waitingStarted).coerceAtLeast(0) / 1_000_000) }
                     val current = currentDraft() ?: return@withSlot null
                     val preferences = applicationContext.getSharedPreferences("cocktails_privacy_settings", Context.MODE_PRIVATE)
-                    val enabled = preferences.getBoolean("local_ai_enabled", false)
+                    val enabled = false // No automatic AI processing of label photos.
                     val model = if (enabled) LocalModelFileStore(File(applicationContext.filesDir, "local-models")).installedModel() else null
                     var skip = if (!enabled) OcrReason.LOCAL_AI_DISABLED else OcrReason.MODEL_MISSING
                     val readyModel = if (model != null && recognition.text.isNotBlank()) {

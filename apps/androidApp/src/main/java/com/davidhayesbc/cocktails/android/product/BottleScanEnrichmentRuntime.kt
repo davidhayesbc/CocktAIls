@@ -39,17 +39,11 @@ internal class BottleScanEnrichmentRuntime(context: Context) {
         return RuntimeRepository(driver, repository)
     }
 
+    // Legacy persisted WorkManager jobs may be delivered after an app update.
+    // They must never contact providers. Name enrichment is foreground, opt-in.
     fun plan(): ScannedBottlePlan = ScannedBottlePlan(
-        openFoodFactsEnabled = preferences.getBoolean("open_food_facts_enabled", false),
-        firecrawlEnabled = preferences.getBoolean("firecrawl_search_enabled", false) && firecrawlCredentials.readApiKey() != null,
-        extractor = automaticBottleExtractor(
-            onDeviceEnabled = preferences.getBoolean("local_ai_enabled", false) && localModelStore.installedModel() != null,
-            ollamaCloudEnabled = preferences.getBoolean("ollama_cloud_enabled", false) &&
-                ollamaCredentials.readApiKey() != null &&
-                isValidOllamaModelIdentifier(preferences.getString("ollama_cloud_model", "").orEmpty()),
-        ),
-        firecrawlRequested = preferences.getBoolean("firecrawl_search_enabled", false),
-        aiRequested = preferences.getBoolean("local_ai_enabled", false) || preferences.getBoolean("ollama_cloud_enabled", false),
+        openFoodFactsEnabled = false, firecrawlEnabled = false, extractor = null,
+        firecrawlRequested = false, aiRequested = false,
     )
 
     fun newDebugReport(barcode: String, localMatch: Boolean, plan: ScannedBottlePlan): BottleLookupDebugReport {

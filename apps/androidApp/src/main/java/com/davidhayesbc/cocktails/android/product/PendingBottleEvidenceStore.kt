@@ -53,6 +53,11 @@ internal class PendingBottleEvidenceStore(private val storage: PendingBottleEvid
             put("model", suggestions.model.take(128))
             put("retrieval_provider", suggestions.retrievalProvider.take(120))
             put("source_url", sourceUrl)
+            if (suggestions.reviewedByName) {
+                put("reviewed_by_name", true)
+                suggestions.reviewedImageUrl?.let { put("reviewed_image_url", normalizePublicHttpsUrl(it) ?: return false) }
+                suggestions.reviewedImageSha256?.let { put("reviewed_image_sha256", it) }
+            }
             suggestions.targetBarcode?.let { put("target_barcode", it) }
             suggestions.identityEvidence?.let { put("identity_evidence", it.take(MAX_EVIDENCE_QUOTE_CHARS)) }
             put("facts", buildJsonArray {
@@ -133,7 +138,7 @@ internal class PendingBottleEvidenceStore(private val storage: PendingBottleEvid
         val conflicts = root["conflicting_fields"]?.jsonArray.orEmpty().mapNotNull { item ->
             item.jsonPrimitive.contentOrNull?.let { wire -> BottleFactField.entries.firstOrNull { it.wireValue == wire } }
         }.toSet()
-        if (facts.size > MAX_FACTS || facts.isEmpty() && unresolved.isEmpty() && conflicts.isEmpty()) return null
+        if (facts.size > MAX_FACTS || facts.isEmpty() && unresolved.isEmpty() && conflicts.isEmpty() && root["reviewed_by_name"]?.jsonPrimitive?.contentOrNull != "true") return null
         BottleDetailSuggestions(
             provider = provider,
             model = model,
@@ -144,6 +149,9 @@ internal class PendingBottleEvidenceStore(private val storage: PendingBottleEvid
             fieldRejections = conflicts.map { BottleFactRejection(it, BottleExtractionRejectionReason.CONFLICTING_FIELD_VALUES) },
             targetBarcode = root["target_barcode"]?.jsonPrimitive?.contentOrNull,
             identityEvidence = root["identity_evidence"]?.jsonPrimitive?.contentOrNull,
+            reviewedByName = root["reviewed_by_name"]?.jsonPrimitive?.contentOrNull == "true",
+            reviewedImageUrl = root["reviewed_image_url"]?.jsonPrimitive?.contentOrNull?.let(::normalizePublicHttpsUrl),
+            reviewedImageSha256 = root["reviewed_image_sha256"]?.jsonPrimitive?.contentOrNull?.takeIf { it.matches(Regex("[0-9a-f]{64}")) },
         )
     }.getOrNull()
 

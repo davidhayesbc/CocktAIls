@@ -65,6 +65,7 @@ dependencies {
     implementation(libs.sqldelight.android.driver)
     implementation("androidx.sqlite:sqlite-bundled:2.5.2")
     implementation(libs.kotlinx.serialization.json)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
