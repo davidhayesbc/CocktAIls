@@ -124,7 +124,16 @@ private fun seedFixture(repo: LocalCocktailRepository, catalogueRoot: File, mark
     repo.addTastingNote(recipe.id, member, 4, "Synthetic note", home.id, now + 6)
     val catalogue = CatalogueStore(catalogueRoot).install(fixtureZip().inputStream())
     assertTrue(catalogue.match(setOf("gin")).single().first().missing.isEmpty())
-    HomePantry(context, home.id).items = setOf("gin")
+    val pantry = HomePantry(context, home.id)
+    pantry.items = setOf("gin")
+    assertEquals(setOf("gin"), pantry.items)
+    // Preview 42 uses SharedPreferences.apply(). Instrumentation immediately
+    // kills its process on completion, unlike a normal Activity lifecycle.
+    // A synchronous commit on the same preferences waits for queued writes
+    // without changing their values, so the fixture exists on disk first.
+    val prefs = context.getSharedPreferences("recipe_pantry_" + digest(home.id.toByteArray()),
+        android.content.Context.MODE_PRIVATE)
+    assertTrue("Flush the original app's pantry preferences", prefs.edit().commit())
     marker.writeText(listOf(home.id, bottle.inventoryId, recipe.id.value, digest(photo), member).joinToString("\n"))
 }
 
@@ -192,6 +201,27 @@ class SignedUpgradeSeedTest {
         val (driver, repo) = repository()
         try {
             seedFixture(repo, File(context.noBackupFilesDir, "recipe-catalogue"), File(context.filesDir, MARKER))
+        } finally { driver.close() }
+    }
+}
+
+/** Verify the old app's persisted seed in a fresh process, before any APK
+ * update. This distinguishes incomplete fixture creation from migration loss. */
+class SignedUpgradeSeedPersistenceTest {
+    @Test fun persistedBeforeUpgrade() {
+        phase("seed-check")
+        assertEquals(42L, version())
+        val marker = File(context.filesDir, MARKER).readLines()
+        assertEquals(5, marker.size)
+        val pantry = HomePantry(context, marker[0])
+        assertEquals("Original app must persist pantry before upgrade", setOf("gin"), pantry.items)
+        val (driver, repo) = repository()
+        try {
+            assertEquals(marker[0], repo.preferredHomeId())
+            assertEquals(marker[1], repo.pantry(marker[0]).single().inventoryId)
+            assertEquals(marker[3], digest(requireNotNull(repo.pantry(marker[0]).single().photoData)))
+            assertEquals(TITLE, repo.recipes().single { it.id.value == marker[2] }.title)
+            assertNotNull(CatalogueStore(File(context.noBackupFilesDir, "recipe-catalogue")).current())
         } finally { driver.close() }
     }
 }

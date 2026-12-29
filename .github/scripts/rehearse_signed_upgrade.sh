@@ -30,6 +30,10 @@ run_phase() {
   ! grep -Eiq 'FAILURES|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
 }
 run_phase seed SignedUpgradeSeedTest
+# Check disk persistence with the original version in a separate process.
+"$adb" -s emulator-5554 shell am force-stop "$app"
+run_phase seed-check SignedUpgradeSeedPersistenceTest
+"$adb" -s emulator-5554 shell am force-stop "$app"
 "$adb" -s emulator-5554 install -r "$new"
 run_phase verify SignedUpgradeVerifyTest
 rm -f "$RUNNER_TEMP/upgrade-test.apk"
